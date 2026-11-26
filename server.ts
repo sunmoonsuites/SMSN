@@ -859,10 +859,48 @@ async function startServer() {
     return fallback;
   }
 
+  function decodeYanoljaXk(rawXk: string): string {
+    const token = String(rawXk || '').trim();
+    if (!token) return '';
+    if (token.startsWith('xk1:')) {
+      try {
+        const payload = token.slice('xk1:'.length);
+        const parts = payload.split(':');
+        if (parts.length !== 2) return '';
+        const [ivHex, cipherHex] = parts;
+        const keyStr = 'h@4sGD$5#d%g'.padEnd(16, '\0').slice(0, 16);
+        const key = Buffer.from(keyStr, 'utf8');
+        const iv = Buffer.from(ivHex, 'hex');
+        const ciphertext = Buffer.from(cipherHex, 'hex');
+        const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
+        let decrypted = decipher.update(ciphertext, undefined, 'utf8');
+        decrypted += decipher.final('utf8');
+        return decrypted;
+      } catch {
+        return '';
+      }
+    }
+    return token.split('').reverse().join('');
+  }
+
+  function extractYanoljaPerNightRate(r: any): number {
+    const nightValues = r?.pricePerNight && typeof r.pricePerNight === 'object'
+      ? Object.values(r.pricePerNight)
+      : [];
+    if (nightValues.length > 0) {
+      const sum = nightValues.reduce((acc: number, n: any) => {
+        const val = Number(n?.discountedPrice ?? n?.regularPrice ?? 0);
+        return acc + (Number.isFinite(val) ? val : 0);
+      }, 0);
+      if (sum > 0) return Math.round(sum / nightValues.length);
+    }
+    return Number(r?.price?.discountedStayPrice ?? r?.price?.stayPrice ?? 0);
+  }
+
   async function getYanoljaLinkSession(bookingUrl?: string, forceRefresh = false) {
     const slug = extractPropertySlugFromUrl(bookingUrl);
     const cached = yanoljaSessionCache.get(slug);
-    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+    if (!forceRefresh && cached && cached.expiresAt > Date.now() && cached.bearerToken) {
       return { slug, ...cached };
     }
 
@@ -887,7 +925,7 @@ async function startServer() {
 
     const hotelCode = String(json.data.hotelCode || '63594');
     const rawXk = String(json.data._xk || '');
-    const bearerToken = rawXk ? rawXk.split('').reverse().join('') : '';
+    const bearerToken = decodeYanoljaXk(rawXk);
     const hotelName = String(json.data.hotelName || 'Sun Moon Suites');
 
     const sessionData = {
@@ -943,6 +981,8 @@ async function startServer() {
             roomRateUnkid: String(r.roomRateUnkid || ''),
             availableRooms: Number(r.availableRooms ?? 0),
             stayPrice: Number(r.price?.stayPrice ?? 0),
+            discountedStayPrice: Number(r.price?.discountedStayPrice ?? r.price?.stayPrice ?? 0),
+            perNightRate: extractYanoljaPerNightRate(r),
             stayPriceAfterTax: Number(r.price?.stayPriceAfterTax ?? 0),
             totalTaxes: Number(r.price?.totalTaxes ?? 0),
           }))
@@ -965,6 +1005,7 @@ async function startServer() {
   });
 
   app.get('/api/yanolja/link-availability', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     try {
       const bookingUrl = (req.query.bookingUrl as string) || 'https://letsbook.me/booking/sunmoonsuites';
       const checkIn = (req.query.checkIn as string) || '';
@@ -1027,6 +1068,8 @@ async function startServer() {
         roomRateUnkid: String(r.roomRateUnkid || ''),
         availableRooms: Number(r.availableRooms ?? 0),
         stayPrice: Number(r.price?.stayPrice ?? 0),
+        discountedStayPrice: Number(r.price?.discountedStayPrice ?? r.price?.stayPrice ?? 0),
+        perNightRate: extractYanoljaPerNightRate(r),
         stayPriceAfterTax: Number(r.price?.stayPriceAfterTax ?? 0),
         totalTaxes: Number(r.price?.totalTaxes ?? 0),
         maxAdults: Number(r.maxAdults ?? 2),

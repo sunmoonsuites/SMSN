@@ -287,6 +287,15 @@ export async function checkRoomAvailability(
       activeMode === 'builtin' ||
       (activeMode === 'yanolja_api' && !engineCfg?.yanolja_api_key?.trim()));
 
+  const normalizeRoomKey = (name: string) =>
+    String(name || '')
+      .toLowerCase()
+      .replace(/-(ep|cp|map|ap)$/i, '')
+      .replace(/\brooms?\b/gi, '')
+      .replace(/\bsuites\b/gi, 'suite')
+      .replace(/[^a-z0-9]/g, '')
+      .trim();
+
   if (isLinkInbuiltActive) {
     try {
       const controller = new AbortController();
@@ -301,34 +310,39 @@ export async function checkRoomAvailability(
       });
       const resp = await fetch(`/api/yanolja/link-availability?${query.toString()}`, {
         signal: controller.signal,
+        cache: 'no-store',
       });
       clearTimeout(timer);
       const ct = resp.headers.get('content-type') || '';
       if (resp.ok && ct.includes('application/json')) {
         const linkData = await resp.json();
         const rooms = Array.isArray(linkData?.rooms) ? linkData.rooms : [];
+        const stayNights = Math.max(1, nights);
         rooms.forEach((item: any) => {
-          const rawName = String(item?.roomType || item?.roomName || '').toLowerCase().trim();
-          const cleanName = rawName
-            .replace(/-ep$/i, '')
-            .replace(/room/gi, '')
-            .replace(/[^a-z0-9]/g, '')
-            .trim();
+          const rawRoomName = String(item?.roomName || '').toLowerCase().trim();
+          const rawRoomType = String(item?.roomType || '').toLowerCase().trim();
           const avail = Number(item?.availableRooms ?? -1);
-          const rate = Number(item?.stayPriceAfterTax || item?.stayPrice || 0);
-          if (rawName) {
-            const entry = {
-              available: avail >= 0 ? avail : undefined,
-              rate: rate > 0 ? rate : undefined,
-              roomTypeUnkid: item?.roomTypeUnkid ? String(item.roomTypeUnkid) : undefined,
-              roomRateUnkid: item?.roomRateUnkid ? String(item.roomRateUnkid) : undefined,
-              synced: true,
-            };
-            yanoljaAvailabilityMap[rawName] = entry;
-            if (cleanName) {
-              yanoljaAvailabilityMap[cleanName] = entry;
+          const fallbackStayPreTax = Number(item?.discountedStayPrice || item?.stayPrice || 0);
+          const rate =
+            Number(item?.perNightRate || 0) ||
+            (fallbackStayPreTax > 0 ? Math.round(fallbackStayPreTax / stayNights) : 0);
+
+          const entry = {
+            available: avail >= 0 ? avail : undefined,
+            rate: rate > 0 ? rate : undefined,
+            roomTypeUnkid: item?.roomTypeUnkid ? String(item.roomTypeUnkid) : undefined,
+            roomRateUnkid: item?.roomRateUnkid ? String(item.roomRateUnkid) : undefined,
+            synced: true,
+          };
+
+          [rawRoomName, rawRoomType].forEach((candidate) => {
+            if (!candidate) return;
+            yanoljaAvailabilityMap[candidate] = entry;
+            const clean = normalizeRoomKey(candidate);
+            if (clean) {
+              yanoljaAvailabilityMap[clean] = entry;
             }
-          }
+          });
         });
       }
     } catch (e) {
@@ -359,7 +373,7 @@ export async function checkRoomAvailability(
         const roomList = Array.isArray(yData) ? yData : yData?.RoomList || [];
         roomList.forEach((item: any) => {
           const rawName = String(item?.Room_Name || item?.Roomtype_Name || '').toLowerCase().trim();
-          const cleanName = rawName.replace(/room/gi, '').replace(/[^a-z0-9]/g, '').trim();
+          const cleanName = normalizeRoomKey(rawName);
           const avail = Number(item?.min_ava_rooms ?? item?.Available_Rooms ?? -1);
           const rate = Number(
             item?.room_rates_info?.avg_per_night_without_tax ?? item?.Base_Price ?? 0
@@ -383,6 +397,10 @@ export async function checkRoomAvailability(
   }
 
   const results: AvailabilityResult[] = [];
+  const sortedYanoljaEntries = Object.entries(yanoljaAvailabilityMap).sort(
+    ([a], [b]) => b.length - a.length
+  );
+
   for (const cat of categories) {
     const categoryRooms = allRooms.filter((r) => r.category_id === cat.id);
     const availableRooms = categoryRooms.filter((r) => !bookedRoomIds.has(r.id));
@@ -392,18 +410,15 @@ export async function checkRoomAvailability(
         : Math.max(1, 10 - (bookedCategoryCounts[cat.id] || 0));
 
     const rawCatName = cat.name.toLowerCase().trim();
-    const cleanCatName = rawCatName
-      .replace(/room/gi, '')
-      .replace(/[^a-z0-9]/g, '')
-      .trim();
+    const cleanCatName = normalizeRoomKey(cat.name);
 
     const matchedYanolja =
       yanoljaAvailabilityMap[rawCatName] ||
       yanoljaAvailabilityMap[cleanCatName] ||
-      Object.entries(yanoljaAvailabilityMap).find(
+      sortedYanoljaEntries.find(
         ([k]) =>
-          k.includes(cleanCatName) ||
-          cleanCatName.includes(k) ||
+          k === cleanCatName ||
+          (cleanCatName && (k.includes(cleanCatName) || cleanCatName.includes(k))) ||
           k.includes(rawCatName) ||
           rawCatName.includes(k)
       )?.[1];
