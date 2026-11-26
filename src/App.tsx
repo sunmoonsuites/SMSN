@@ -50,6 +50,7 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
 import type { AdminTab } from './components/admin/AdminLayout';
 const AdminLayout = lazyWithRetry(() => import('./components/admin/AdminLayout').then((m) => ({ default: m.AdminLayout })));
 const DashboardView = lazyWithRetry(() => import('./components/admin/DashboardView').then((m) => ({ default: m.DashboardView })));
+const NewDashboardView = lazyWithRetry(() => import('./components/admin/NewDashboardView').then((m) => ({ default: m.NewDashboardView })));
 const FrontDeskView = lazyWithRetry(() => import('./components/admin/FrontDeskView').then((m) => ({ default: m.FrontDeskView })));
 const ReservationsView = lazyWithRetry(() => import('./components/admin/ReservationsView').then((m) => ({ default: m.ReservationsView })));
 const CalendarView = lazyWithRetry(() => import('./components/admin/CalendarView').then((m) => ({ default: m.CalendarView })));
@@ -407,6 +408,18 @@ export function MainApp() {
         {adminTab === 'dashboard' && (
           <DashboardView
             hotel={hotel}
+            onNavigateTab={(tab) => setAdminTab(tab)}
+            onOpenNewBooking={() => {
+              setBookingInitialSearch(undefined);
+              setShowBookingModal(true);
+            }}
+          />
+        )}
+
+        {adminTab === 'new-dashboard' && (
+          <NewDashboardView
+            hotel={hotel}
+            currentUser={currentUser}
             onNavigateTab={(tab) => setAdminTab(tab)}
             onOpenNewBooking={() => {
               setBookingInitialSearch(undefined);

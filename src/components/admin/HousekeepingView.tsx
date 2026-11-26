@@ -291,7 +291,9 @@ export const HousekeepingView: React.FC<HousekeepingViewProps> = ({ hotel }) => 
           <div className="text-2xl font-serif font-bold text-rose-950">
             {lowStockItems.length}
           </div>
-          <p className="text-[11px] text-rose-800">Below reorder threshold</p>
+          <p className="text-[11px] text-stone-500">
+            {lowStockItems.length > 0 ? 'Below reorder threshold' : 'All supplies stocked'}
+          </p>
         </div>
       </div>
 
@@ -346,9 +348,24 @@ export const HousekeepingView: React.FC<HousekeepingViewProps> = ({ hotel }) => 
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-200">
-              {displayedSupplies.map((item) => {
-                const isOutOfStock = item.current_stock <= 0;
-                const isLowStock = item.current_stock <= item.reorder_threshold;
+              {displayedSupplies.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-6 py-12 text-center text-stone-500">
+                    <Package className="w-8 h-8 text-stone-400 mx-auto mb-2" />
+                    <p className="font-semibold text-stone-700 text-sm">
+                      {showLowStockOnly ? 'No supplies are currently low on stock' : 'No housekeeping supply items added yet'}
+                    </p>
+                    <p className="text-xs text-stone-400 mt-1 max-w-md mx-auto">
+                      {showLowStockOnly
+                        ? 'All inventory items are above their reorder thresholds.'
+                        : 'Click "+ Add Supply Item" above to track linen, toiletries, bedsheets, or cleaning materials for Sun Moon Suites.'}
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+                displayedSupplies.map((item) => {
+                  const isOutOfStock = item.current_stock <= 0;
+                  const isLowStock = item.current_stock <= item.reorder_threshold;
 
                 return (
                   <tr
@@ -453,7 +470,7 @@ export const HousekeepingView: React.FC<HousekeepingViewProps> = ({ hotel }) => 
                     </td>
                   </tr>
                 );
-              })}
+              }))}
             </tbody>
           </table>
         </div>

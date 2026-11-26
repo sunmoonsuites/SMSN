@@ -55,6 +55,7 @@ import {
 
 export type AdminTab =
   | 'dashboard'
+  | 'new-dashboard'
   | 'frontdesk'
   | 'reservations'
   | 'calendar'
@@ -132,6 +133,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       allowedRoles: ['SUPER ADMIN', 'ADMIN', 'FRONT DESK', 'HOUSEKEEPING', 'ACCOUNTS'],
       shortcutKey: 'd',
       shortcutLabel: 'Ctrl+D',
+    },
+    {
+      id: 'new-dashboard',
+      label: 'New Dashboard',
+      icon: <Sparkles className="w-4 h-4 text-amber-500" />,
+      allowedRoles: ['SUPER ADMIN', 'ADMIN', 'FRONT DESK', 'HOUSEKEEPING', 'ACCOUNTS'],
     },
     {
       id: 'frontdesk',

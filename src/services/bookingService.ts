@@ -33,7 +33,20 @@ function getLocalBookings(hotelId: string): Booking[] {
     const saved = localStorage.getItem('sunmoon_local_bookings');
     if (saved) {
       const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) ? parsed.filter((b: any) => !b.hotel_id || b.hotel_id === hotelId) : [];
+      if (Array.isArray(parsed)) {
+        // Purge legacy sample mock bookings ('book-sample-01', 'book-sample-02', etc.)
+        const cleaned = parsed.filter(
+          (b: any) =>
+            (!b.hotel_id || b.hotel_id === hotelId) &&
+            !b.id?.startsWith('book-sample-') &&
+            b.booking_reference !== 'SM-98421' &&
+            b.booking_reference !== 'SM-81273'
+        );
+        if (cleaned.length !== parsed.length) {
+          localStorage.setItem('sunmoon_local_bookings', JSON.stringify(cleaned));
+        }
+        return cleaned;
+      }
     }
   } catch {
     // Ignore storage issues
@@ -193,96 +206,8 @@ function enrichBookingRecord(
   return enriched;
 }
 
-export const SAMPLE_DEFAULT_BOOKINGS: Booking[] = [
-  {
-    id: 'book-sample-01',
-    hotel_id: 'default-hotel-id',
-    booking_reference: 'SM-98421',
-    guest_name: 'Rahul Sharma',
-    guest_email: 'rahul.sharma@example.com',
-    guest_phone: '+91 98201 44521',
-    check_in_date: new Date().toISOString().split('T')[0],
-    check_out_date: new Date(Date.now() + 86400000 * 2).toISOString().split('T')[0],
-    adults: 2,
-    children: 0,
-    status: 'Checked-In',
-    source: 'Website',
-    total_room_charges: 4998,
-    tax_amount: 599.76,
-    discount_amount: 500,
-    total_amount: 5097.76,
-    paid_amount: 5097.76,
-    payment_status: 'Paid',
-    booking_rooms: [
-      {
-        id: 'br-1',
-        booking_id: 'book-sample-01',
-        room_id: 'room-1001',
-        category_id: 'cat-deluxe-01',
-        rate_per_night: 2499,
-        room: {
-          id: 'room-1001',
-          hotel_id: 'default-hotel-id',
-          room_number: '101',
-          floor: 1,
-          category_id: 'cat-deluxe-01',
-          status: 'Occupied',
-          is_smoking: false,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-        category: DEFAULT_ROOM_CATEGORIES[0],
-        created_at: new Date().toISOString(),
-      },
-    ],
-      created_at: new Date(Date.now() - 86400000 * 2).toISOString(),
-      updated_at: new Date().toISOString(),
-    },
-    {
-      id: 'book-sample-02',
-      hotel_id: 'default-hotel-id',
-      booking_reference: 'SM-81273',
-      guest_name: 'Priya Patel',
-      guest_email: 'priya.patel@example.com',
-      guest_phone: '+91 98920 12389',
-      check_in_date: new Date().toISOString().split('T')[0],
-      check_out_date: new Date(Date.now() + 86400000 * 3).toISOString().split('T')[0],
-      adults: 2,
-      children: 1,
-      status: 'Confirmed',
-      source: 'Website',
-      total_room_charges: 10497,
-      tax_amount: 1889.46,
-      discount_amount: 1000,
-      total_amount: 11386.46,
-      paid_amount: 0,
-      payment_status: 'Pending',
-      booking_rooms: [
-        {
-          id: 'br-2',
-          booking_id: 'book-sample-02',
-          room_id: 'room-2003',
-          category_id: 'cat-exec-02',
-          rate_per_night: 3499,
-          room: {
-            id: 'room-2003',
-            hotel_id: 'default-hotel-id',
-            room_number: '203',
-            floor: 2,
-            category_id: 'cat-exec-02',
-            status: 'Occupied',
-            is_smoking: false,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          },
-          category: DEFAULT_ROOM_CATEGORIES[1],
-          created_at: new Date().toISOString(),
-        },
-      ],
-      created_at: new Date(Date.now() - 86400000).toISOString(),
-      updated_at: new Date().toISOString(),
-    },
-  ];
+// Production bookings: Zero mock bookings by default
+export const SAMPLE_DEFAULT_BOOKINGS: Booking[] = [];
 
 /**
  * Real availability calculation against actual Supabase records or local state.
@@ -365,7 +290,7 @@ export async function checkRoomAvailability(
   if (isLinkInbuiltActive) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
+      const timer = setTimeout(() => controller.abort(), 9000);
       const query = new URLSearchParams({
         bookingUrl:
           engineCfg?.yanolja_booking_url?.trim() || 'https://letsbook.me/booking/sunmoonsuites',
@@ -383,21 +308,26 @@ export async function checkRoomAvailability(
         const linkData = await resp.json();
         const rooms = Array.isArray(linkData?.rooms) ? linkData.rooms : [];
         rooms.forEach((item: any) => {
-          const rType = String(item?.roomType || item?.roomName || '')
-            .toLowerCase()
+          const rawName = String(item?.roomType || item?.roomName || '').toLowerCase().trim();
+          const cleanName = rawName
             .replace(/-ep$/i, '')
             .replace(/room/gi, '')
+            .replace(/[^a-z0-9]/g, '')
             .trim();
           const avail = Number(item?.availableRooms ?? -1);
           const rate = Number(item?.stayPriceAfterTax || item?.stayPrice || 0);
-          if (rType) {
-            yanoljaAvailabilityMap[rType] = {
+          if (rawName) {
+            const entry = {
               available: avail >= 0 ? avail : undefined,
               rate: rate > 0 ? rate : undefined,
               roomTypeUnkid: item?.roomTypeUnkid ? String(item.roomTypeUnkid) : undefined,
               roomRateUnkid: item?.roomRateUnkid ? String(item.roomRateUnkid) : undefined,
               synced: true,
             };
+            yanoljaAvailabilityMap[rawName] = entry;
+            if (cleanName) {
+              yanoljaAvailabilityMap[cleanName] = entry;
+            }
           }
         });
       }
@@ -428,20 +358,22 @@ export async function checkRoomAvailability(
         const yData = await resp.json();
         const roomList = Array.isArray(yData) ? yData : yData?.RoomList || [];
         roomList.forEach((item: any) => {
-          const rName = String(item?.Room_Name || item?.Roomtype_Name || '')
-            .toLowerCase()
-            .replace(/room/gi, '')
-            .trim();
+          const rawName = String(item?.Room_Name || item?.Roomtype_Name || '').toLowerCase().trim();
+          const cleanName = rawName.replace(/room/gi, '').replace(/[^a-z0-9]/g, '').trim();
           const avail = Number(item?.min_ava_rooms ?? item?.Available_Rooms ?? -1);
           const rate = Number(
             item?.room_rates_info?.avg_per_night_without_tax ?? item?.Base_Price ?? 0
           );
-          if (rName) {
-            yanoljaAvailabilityMap[rName] = {
+          if (rawName) {
+            const entry = {
               available: avail >= 0 ? avail : undefined,
               rate: rate > 0 ? rate : undefined,
               synced: true,
             };
+            yanoljaAvailabilityMap[rawName] = entry;
+            if (cleanName) {
+              yanoljaAvailabilityMap[cleanName] = entry;
+            }
           }
         });
       }
@@ -459,13 +391,22 @@ export async function checkRoomAvailability(
         ? availableRooms.length
         : Math.max(1, 10 - (bookedCategoryCounts[cat.id] || 0));
 
-    const normCatName = cat.name
-      .toLowerCase()
+    const rawCatName = cat.name.toLowerCase().trim();
+    const cleanCatName = rawCatName
       .replace(/room/gi, '')
+      .replace(/[^a-z0-9]/g, '')
       .trim();
+
     const matchedYanolja =
-      yanoljaAvailabilityMap[normCatName] ||
-      Object.entries(yanoljaAvailabilityMap).find(([k]) => k === normCatName)?.[1];
+      yanoljaAvailabilityMap[rawCatName] ||
+      yanoljaAvailabilityMap[cleanCatName] ||
+      Object.entries(yanoljaAvailabilityMap).find(
+        ([k]) =>
+          k.includes(cleanCatName) ||
+          cleanCatName.includes(k) ||
+          k.includes(rawCatName) ||
+          rawCatName.includes(k)
+      )?.[1];
 
     if (matchedYanolja?.available !== undefined) {
       count = matchedYanolja.available;
@@ -870,7 +811,7 @@ export async function getBookings(
   }
 
   if (rawList.length === 0) {
-    rawList = [...localList, ...SAMPLE_DEFAULT_BOOKINGS];
+    rawList = [...localList];
   }
 
   // Enrich all bookings with local overrides, fallback guest info, and room objects

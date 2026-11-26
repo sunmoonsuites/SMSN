@@ -256,80 +256,37 @@ export interface HousekeepingSupplyItem {
 
 const LOCAL_HK_SUPPLIES_KEY = 'pms_custom_hk_supplies';
 
-const DEFAULT_HK_SUPPLIES: HousekeepingSupplyItem[] = [
-  {
-    id: 'sup-1',
-    hotel_id: 'default-hotel-id',
-    name: 'Fresh Bath Towels (Cotton)',
-    category: 'Linen',
-    current_stock: 85,
-    reorder_threshold: 40,
-    unit: 'pcs',
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'sup-2',
-    hotel_id: 'default-hotel-id',
-    name: 'King Size Bed Sheet Sets',
-    category: 'Linen',
-    current_stock: 48,
-    reorder_threshold: 30,
-    unit: 'sets',
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'sup-3',
-    hotel_id: 'default-hotel-id',
-    name: 'Dental & Shaving Amenity Kits',
-    category: 'Toiletries',
-    current_stock: 14,
-    reorder_threshold: 25,
-    unit: 'kits',
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'sup-4',
-    hotel_id: 'default-hotel-id',
-    name: 'Shampoo & Body Wash Dispensers',
-    category: 'Toiletries',
-    current_stock: 18,
-    reorder_threshold: 30,
-    unit: 'bottles',
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'sup-5',
-    hotel_id: 'default-hotel-id',
-    name: 'Surface Sanitizer & Disinfectant',
-    category: 'Cleaning Supplies',
-    current_stock: 12,
-    reorder_threshold: 10,
-    unit: 'liters',
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'sup-6',
-    hotel_id: 'default-hotel-id',
-    name: 'Complimentary Water Bottles (500ml)',
-    category: 'Guest Amenities',
-    current_stock: 36,
-    reorder_threshold: 50,
-    unit: 'bottles',
-    updated_at: new Date().toISOString(),
-  },
-];
+// Production Housekeeping Supplies: Zero mock items by default.
+const DEFAULT_HK_SUPPLIES: HousekeepingSupplyItem[] = [];
+
+// Legacy mock supply IDs to purge from previous development sessions
+const LEGACY_MOCK_SUPPLY_IDS = new Set(['sup-1', 'sup-2', 'sup-3', 'sup-4', 'sup-5', 'sup-6']);
 
 function getLocalSupplies(): HousekeepingSupplyItem[] {
   try {
     const raw = localStorage.getItem(LOCAL_HK_SUPPLIES_KEY);
     if (!raw) {
-      localStorage.setItem(LOCAL_HK_SUPPLIES_KEY, JSON.stringify(DEFAULT_HK_SUPPLIES));
-      return DEFAULT_HK_SUPPLIES;
+      return [];
     }
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_HK_SUPPLIES;
+    if (!Array.isArray(parsed)) return [];
+
+    // Purge legacy mock supplies and ensure only real hotel supplies remain
+    const cleaned = parsed.filter(
+      (item: any) =>
+        item &&
+        item.id &&
+        !LEGACY_MOCK_SUPPLY_IDS.has(item.id) &&
+        item.hotel_id !== 'default-hotel-id'
+    );
+
+    if (cleaned.length !== parsed.length) {
+      localStorage.setItem(LOCAL_HK_SUPPLIES_KEY, JSON.stringify(cleaned));
+    }
+
+    return cleaned;
   } catch {
-    return DEFAULT_HK_SUPPLIES;
+    return [];
   }
 }
 

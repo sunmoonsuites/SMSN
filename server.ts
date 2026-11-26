@@ -1012,7 +1012,7 @@ async function startServer() {
         });
       }
 
-      const availJson: any = await availResp.json();
+      const availJson: any = await availResp.json().catch(() => null);
       if (availJson?.status !== 'success' || !Array.isArray(availJson?.data)) {
         return res.status(502).json({
           success: false,
