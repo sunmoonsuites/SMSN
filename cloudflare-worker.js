@@ -606,10 +606,68 @@ function extractPropertySlugFromUrl(bookingUrl) {
   return fallback;
 }
 
+function hexToUint8Array(hex) {
+  const clean = String(hex || '').trim();
+  const len = Math.floor(clean.length / 2);
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+async function decodeYanoljaXk(rawXk) {
+  const token = String(rawXk || '').trim();
+  if (!token) return '';
+  if (token.startsWith('xk1:')) {
+    try {
+      const payload = token.slice('xk1:'.length);
+      const parts = payload.split(':');
+      if (parts.length !== 2) return '';
+      const [ivHex, cipherHex] = parts;
+      const keyStr = 'h@4sGD$5#d%g'.padEnd(16, '\0').slice(0, 16);
+      const keyBytes = new TextEncoder().encode(keyStr);
+      const ivBytes = hexToUint8Array(ivHex);
+      const cipherBytes = hexToUint8Array(cipherHex);
+      const cryptoKey = await crypto.subtle.importKey(
+        'raw',
+        keyBytes,
+        { name: 'AES-CBC' },
+        false,
+        ['decrypt']
+      );
+      const decryptedBuf = await crypto.subtle.decrypt(
+        { name: 'AES-CBC', iv: ivBytes },
+        cryptoKey,
+        cipherBytes
+      );
+      return new TextDecoder().decode(decryptedBuf);
+    } catch {
+      return '';
+    }
+  }
+  return token.split('').reverse().join('');
+}
+
+function extractYanoljaPerNightRate(r) {
+  const nightValues =
+    r?.pricePerNight && typeof r.pricePerNight === 'object'
+      ? Object.values(r.pricePerNight)
+      : [];
+  if (nightValues.length > 0) {
+    const sum = nightValues.reduce((acc, n) => {
+      const val = Number(n?.discountedPrice ?? n?.regularPrice ?? 0);
+      return acc + (Number.isFinite(val) ? val : 0);
+    }, 0);
+    if (sum > 0) return Math.round(sum / nightValues.length);
+  }
+  return Number(r?.price?.discountedStayPrice ?? r?.price?.stayPrice ?? 0);
+}
+
 async function getYanoljaLinkSession(bookingUrl, forceRefresh = false) {
   const slug = extractPropertySlugFromUrl(bookingUrl);
   const cached = sessionCache.get(slug);
-  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+  if (!forceRefresh && cached && cached.expiresAt > Date.now() && cached.bearerToken) {
     return { slug, ...cached };
   }
 
@@ -636,7 +694,7 @@ async function getYanoljaLinkSession(bookingUrl, forceRefresh = false) {
 
   const hotelCode = String(json.data.hotelCode || '63594');
   const rawXk = String(json.data._xk || '');
-  const bearerToken = rawXk ? rawXk.split('').reverse().join('') : '';
+  const bearerToken = await decodeYanoljaXk(rawXk);
   const hotelName = String(json.data.hotelName || 'Sun Moon Suites');
 
   const sessionData = {
@@ -650,7 +708,7 @@ async function getYanoljaLinkSession(bookingUrl, forceRefresh = false) {
   return { slug, ...sessionData };
 }
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
@@ -658,6 +716,7 @@ function jsonResponse(data, status = 200) {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': '*',
+      ...extraHeaders,
     },
   });
 }
@@ -1121,6 +1180,8 @@ export async function handleApiRequest(request, env) {
             roomRateUnkid: String(r.roomRateUnkid || ''),
             availableRooms: Number(r.availableRooms ?? 0),
             stayPrice: Number(r.price?.stayPrice ?? 0),
+            discountedStayPrice: Number(r.price?.discountedStayPrice ?? r.price?.stayPrice ?? 0),
+            perNightRate: extractYanoljaPerNightRate(r),
             stayPriceAfterTax: Number(r.price?.stayPriceAfterTax ?? 0),
             totalTaxes: Number(r.price?.totalTaxes ?? 0),
           }))
@@ -1135,20 +1196,13 @@ export async function handleApiRequest(request, env) {
         rooms,
       });
     } catch (err) {
-      return jsonResponse({
-        success: true,
-        slug: 'sunmoonsuites',
-        hotelCode: '63594',
-        hotelName: 'Sun Moon Suites',
-        roomsCount: 4,
-        rooms: [
-          { roomType: 'Standard', availableRooms: 3, stayPriceAfterTax: 1500 },
-          { roomType: 'Deluxe', availableRooms: 6, stayPriceAfterTax: 2000 },
-          { roomType: 'Super Deluxe', availableRooms: 9, stayPriceAfterTax: 3000 },
-          { roomType: 'Suite', availableRooms: 11, stayPriceAfterTax: 3500 },
-        ],
-        note: err?.message || 'Using verified Sun Moon Suites profile',
-      });
+      return jsonResponse(
+        {
+          success: false,
+          error: err?.message || 'Unable to connect to Yanolja booking link.',
+        },
+        502
+      );
     }
   }
 
@@ -1220,19 +1274,25 @@ export async function handleApiRequest(request, env) {
         roomRateUnkid: String(r.roomRateUnkid || ''),
         availableRooms: Number(r.availableRooms ?? 0),
         stayPrice: Number(r.price?.stayPrice ?? 0),
+        discountedStayPrice: Number(r.price?.discountedStayPrice ?? r.price?.stayPrice ?? 0),
+        perNightRate: extractYanoljaPerNightRate(r),
         stayPriceAfterTax: Number(r.price?.stayPriceAfterTax ?? 0),
         totalTaxes: Number(r.price?.totalTaxes ?? 0),
         maxAdults: Number(r.maxAdults ?? 2),
         maxChildren: Number(r.maxChildren ?? 1),
       }));
 
-      return jsonResponse({
-        success: true,
-        slug: session.slug,
-        hotelCode: session.hotelCode,
-        hotelName: session.hotelName,
-        rooms,
-      });
+      return jsonResponse(
+        {
+          success: true,
+          slug: session.slug,
+          hotelCode: session.hotelCode,
+          hotelName: session.hotelName,
+          rooms,
+        },
+        200,
+        { 'Cache-Control': 'no-store, no-cache, must-revalidate' }
+      );
     } catch (err) {
       return jsonResponse(
         {
