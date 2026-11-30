@@ -664,6 +664,32 @@ function extractYanoljaPerNightRate(r) {
   return Number(r?.price?.discountedStayPrice ?? r?.price?.stayPrice ?? 0);
 }
 
+function extractYanoljaRegularPerNightRate(r) {
+  const nightValues =
+    r?.pricePerNight && typeof r.pricePerNight === 'object'
+      ? Object.values(r.pricePerNight)
+      : [];
+  if (nightValues.length > 0) {
+    const sum = nightValues.reduce((acc, n) => {
+      const val = Number(n?.regularPrice ?? n?.discountedPrice ?? 0);
+      return acc + (Number.isFinite(val) ? val : 0);
+    }, 0);
+    if (sum > 0) return Math.round(sum / nightValues.length);
+  }
+  return Number(r?.price?.stayPrice ?? r?.price?.discountedStayPrice ?? 0);
+}
+
+function extractYanoljaOfferTitle(r) {
+  const roomName = String(r?.roomName || '').trim();
+  const desc = String(r?.description || '').trim();
+  const specialDiscount = String(r?.specialDiscount || '').trim();
+  const dashIdx = roomName.lastIndexOf(' - ');
+  if (dashIdx > 0 && (specialDiscount || (desc && roomName.endsWith(desc)))) {
+    return roomName.slice(0, dashIdx).trim();
+  }
+  return '';
+}
+
 async function getYanoljaLinkSession(bookingUrl, forceRefresh = false) {
   const slug = extractPropertySlugFromUrl(bookingUrl);
   const cached = sessionCache.get(slug);
@@ -1182,6 +1208,20 @@ export async function handleApiRequest(request, env) {
             stayPrice: Number(r.price?.stayPrice ?? 0),
             discountedStayPrice: Number(r.price?.discountedStayPrice ?? r.price?.stayPrice ?? 0),
             perNightRate: extractYanoljaPerNightRate(r),
+            regularPerNightRate: extractYanoljaRegularPerNightRate(r),
+            offerTitle: extractYanoljaOfferTitle(r),
+            specialDiscount: String(r.specialDiscount || '').trim(),
+            specialType: String(r.specialType || '').trim(),
+            cancellationPolicy: String(
+              r.cancellationPolicy?.cancellationPolicyName ||
+                (r.prepaidNonCancelNonRefundable ? 'Non-refundable' : '')
+            ).trim(),
+            isNonRefundable: Boolean(r.prepaidNonCancelNonRefundable),
+            mealPlan: {
+              breakfast: Boolean(r.mealPlan?.breakfast),
+              lunch: Boolean(r.mealPlan?.lunch),
+              dinner: Boolean(r.mealPlan?.dinner),
+            },
             stayPriceAfterTax: Number(r.price?.stayPriceAfterTax ?? 0),
             totalTaxes: Number(r.price?.totalTaxes ?? 0),
           }))
@@ -1276,6 +1316,20 @@ export async function handleApiRequest(request, env) {
         stayPrice: Number(r.price?.stayPrice ?? 0),
         discountedStayPrice: Number(r.price?.discountedStayPrice ?? r.price?.stayPrice ?? 0),
         perNightRate: extractYanoljaPerNightRate(r),
+        regularPerNightRate: extractYanoljaRegularPerNightRate(r),
+        offerTitle: extractYanoljaOfferTitle(r),
+        specialDiscount: String(r.specialDiscount || '').trim(),
+        specialType: String(r.specialType || '').trim(),
+        cancellationPolicy: String(
+          r.cancellationPolicy?.cancellationPolicyName ||
+            (r.prepaidNonCancelNonRefundable ? 'Non-refundable' : '')
+        ).trim(),
+        isNonRefundable: Boolean(r.prepaidNonCancelNonRefundable),
+        mealPlan: {
+          breakfast: Boolean(r.mealPlan?.breakfast),
+          lunch: Boolean(r.mealPlan?.lunch),
+          dinner: Boolean(r.mealPlan?.dinner),
+        },
         stayPriceAfterTax: Number(r.price?.stayPriceAfterTax ?? 0),
         totalTaxes: Number(r.price?.totalTaxes ?? 0),
         maxAdults: Number(r.maxAdults ?? 2),

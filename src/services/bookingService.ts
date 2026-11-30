@@ -18,6 +18,7 @@ export interface AvailabilityResult {
   availableRoomCount: number;
   availableRooms: Room[];
   ratePerNight: number;
+  regularRatePerNight?: number;
   totalNights: number;
   subtotal: number;
   tax: number;
@@ -26,6 +27,15 @@ export interface AvailabilityResult {
   yanoljaRoomTypeUnkid?: string;
   yanoljaRoomRateUnkid?: string;
   yanoljaSynced?: boolean;
+  yanoljaOfferTitle?: string;
+  yanoljaSpecialDiscount?: string;
+  yanoljaCancellationPolicy?: string;
+  yanoljaIsNonRefundable?: boolean;
+  yanoljaMealPlan?: {
+    breakfast?: boolean;
+    lunch?: boolean;
+    dinner?: boolean;
+  };
 }
 
 function getLocalBookings(hotelId: string): Booking[] {
@@ -273,6 +283,12 @@ export async function checkRoomAvailability(
     {
       available?: number;
       rate?: number;
+      regularRate?: number;
+      offerTitle?: string;
+      specialDiscount?: string;
+      cancellationPolicy?: string;
+      isNonRefundable?: boolean;
+      mealPlan?: { breakfast?: boolean; lunch?: boolean; dinner?: boolean };
       roomTypeUnkid?: string;
       roomRateUnkid?: string;
       synced?: boolean;
@@ -326,10 +342,30 @@ export async function checkRoomAvailability(
           const rate =
             Number(item?.perNightRate || 0) ||
             (fallbackStayPreTax > 0 ? Math.round(fallbackStayPreTax / stayNights) : 0);
+          const fallbackRegularPreTax = Number(item?.stayPrice || 0);
+          const regularRate =
+            Number(item?.regularPerNightRate || 0) ||
+            (fallbackRegularPreTax > 0 ? Math.round(fallbackRegularPreTax / stayNights) : 0);
 
           const entry = {
             available: avail >= 0 ? avail : undefined,
             rate: rate > 0 ? rate : undefined,
+            regularRate: regularRate > 0 ? regularRate : undefined,
+            offerTitle: item?.offerTitle ? String(item.offerTitle).trim() : undefined,
+            specialDiscount: item?.specialDiscount
+              ? String(item.specialDiscount).trim()
+              : undefined,
+            cancellationPolicy: item?.cancellationPolicy
+              ? String(item.cancellationPolicy).trim()
+              : undefined,
+            isNonRefundable: Boolean(item?.isNonRefundable),
+            mealPlan: item?.mealPlan
+              ? {
+                  breakfast: Boolean(item.mealPlan.breakfast),
+                  lunch: Boolean(item.mealPlan.lunch),
+                  dinner: Boolean(item.mealPlan.dinner),
+                }
+              : undefined,
             roomTypeUnkid: item?.roomTypeUnkid ? String(item.roomTypeUnkid) : undefined,
             roomRateUnkid: item?.roomRateUnkid ? String(item.roomRateUnkid) : undefined,
             synced: true,
@@ -430,6 +466,11 @@ export async function checkRoomAvailability(
     const { effectivePrice, isInauguralActive } = getEffectiveRoomPrice(cat);
     const finalRate =
       !isInauguralActive && matchedYanolja?.rate ? matchedYanolja.rate : effectivePrice;
+    const hasYanoljaOffer = !isInauguralActive && Boolean(matchedYanolja?.synced);
+    const regularRatePerNight =
+      hasYanoljaOffer && matchedYanolja?.regularRate
+        ? matchedYanolja.regularRate
+        : Number(cat.base_price || finalRate);
     const subtotal = finalRate * nights;
     const { tax, total, rate } = calculateGST(
       subtotal,
@@ -446,6 +487,7 @@ export async function checkRoomAvailability(
       availableRoomCount: count,
       availableRooms,
       ratePerNight: finalRate,
+      regularRatePerNight,
       totalNights: nights,
       subtotal,
       tax,
@@ -454,6 +496,11 @@ export async function checkRoomAvailability(
       yanoljaRoomTypeUnkid: matchedYanolja?.roomTypeUnkid,
       yanoljaRoomRateUnkid: matchedYanolja?.roomRateUnkid,
       yanoljaSynced: Boolean(matchedYanolja?.synced),
+      yanoljaOfferTitle: hasYanoljaOffer ? matchedYanolja?.offerTitle : undefined,
+      yanoljaSpecialDiscount: hasYanoljaOffer ? matchedYanolja?.specialDiscount : undefined,
+      yanoljaCancellationPolicy: hasYanoljaOffer ? matchedYanolja?.cancellationPolicy : undefined,
+      yanoljaIsNonRefundable: hasYanoljaOffer ? matchedYanolja?.isNonRefundable : undefined,
+      yanoljaMealPlan: hasYanoljaOffer ? matchedYanolja?.mealPlan : undefined,
     });
   }
 

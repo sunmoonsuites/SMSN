@@ -244,7 +244,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
   );
 
   useEffect(() => {
-    if (isRazorpayActive && (paymentMode === 'online_only' || paymentMode === 'both')) {
+    if (isRazorpayActive && paymentMode === 'online_only') {
       setSelectedPaymentMethod('razorpay');
     } else {
       setSelectedPaymentMethod('pay_at_hotel');
@@ -404,8 +404,16 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
   const priceInfo = selectedResult
     ? getEffectiveRoomPrice(selectedResult.category, hotel)
     : getEffectiveRoomPrice({ base_price: 1500 }, hotel);
+  const hasYanoljaLiveOffer = Boolean(
+    !priceInfo.isInauguralActive &&
+      selectedResult?.yanoljaSynced &&
+      (selectedResult?.yanoljaSpecialDiscount ||
+        selectedResult?.yanoljaOfferTitle ||
+        ((selectedResult?.regularRatePerNight || 0) > selectedResult.ratePerNight))
+  );
   const isOfferAlreadyApplied = Boolean(
     priceInfo.isInauguralActive ||
+      hasYanoljaLiveOffer ||
       (selectedResult &&
         Number(selectedResult.category.base_price) > Number(selectedResult.ratePerNight))
   );
@@ -420,7 +428,11 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
 
   const handleApplyPromo = async () => {
     if (isOfferAlreadyApplied) {
-      setPromoError('Inaugural Offer is already applied. Additional coupons cannot be combined.');
+      setPromoError(
+        hasYanoljaLiveOffer && !priceInfo.isInauguralActive
+          ? 'Live promotional offer is already applied. Additional coupons cannot be combined.'
+          : 'Inaugural Offer is already applied. Additional coupons cannot be combined.'
+      );
       return;
     }
     if (appliedPromo) {
@@ -447,9 +459,14 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
   };
 
   const nights = calculateNights(checkIn, checkOut);
-  const originalRoomTotal = selectedResult
-    ? Number(selectedResult.category.base_price || selectedResult.ratePerNight) * nights
+  const effectiveRegularNightRate = selectedResult
+    ? (!priceInfo.isInauguralActive &&
+      selectedResult.regularRatePerNight &&
+      selectedResult.regularRatePerNight > selectedResult.ratePerNight
+        ? selectedResult.regularRatePerNight
+        : Number(selectedResult.category.base_price || selectedResult.ratePerNight))
     : 0;
+  const originalRoomTotal = effectiveRegularNightRate * nights;
   const roomTotal = selectedResult ? selectedResult.ratePerNight * nights : 0;
   const inauguralSavings = Math.max(0, originalRoomTotal - roomTotal);
   const discountTotal = !isOfferAlreadyApplied && appliedPromo ? appliedPromo.discount : 0;
@@ -785,6 +802,25 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                 {availableCategories.map((result) => {
                   const isAvailable = result.availableRoomCount > 0;
                   const isSelected = selectedResult?.categoryId === result.categoryId;
+                  const cardInauguralInfo = getEffectiveRoomPrice(result.category, hotel);
+                  const cardHasYanoljaOffer = Boolean(
+                    !cardInauguralInfo.isInauguralActive &&
+                      result.yanoljaSynced &&
+                      (result.yanoljaSpecialDiscount ||
+                        result.yanoljaOfferTitle ||
+                        ((result.regularRatePerNight || 0) > result.ratePerNight))
+                  );
+                  const cardRegularPrice =
+                    cardHasYanoljaOffer &&
+                    result.regularRatePerNight &&
+                    result.regularRatePerNight > result.ratePerNight
+                      ? result.regularRatePerNight
+                      : Number(result.category.base_price || 0);
+                  const cardOfferBadge = cardHasYanoljaOffer
+                    ? result.yanoljaSpecialDiscount || result.yanoljaOfferTitle || 'Live Offer'
+                    : cardInauguralInfo.isInauguralActive
+                    ? hotel?.inaugural_offer?.badge_text || '🎉 Inaugural Offer'
+                    : 'Direct Offer';
 
                   return (
                     <div
@@ -799,7 +835,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div className="space-y-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <h4 className="font-serif text-base font-bold text-stone-900">
                               {result.category.name}
                             </h4>
@@ -814,6 +850,11 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                                 ? `${result.availableRoomCount} Available`
                                 : 'Sold Out'}
                             </span>
+                            {cardHasYanoljaOffer && result.yanoljaOfferTitle && (
+                              <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 rounded">
+                                {result.yanoljaOfferTitle}
+                              </span>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-3 text-xs text-stone-500">
@@ -831,6 +872,32 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                             </span>
                           </div>
 
+                          {result.yanoljaSynced &&
+                            (result.yanoljaCancellationPolicy || result.yanoljaMealPlan) && (
+                              <div className="flex flex-wrap items-center gap-3 text-[11px] pt-0.5">
+                                {result.yanoljaMealPlan && (
+                                  <span className="text-emerald-700 font-medium">
+                                    ✓{' '}
+                                    {result.yanoljaMealPlan.breakfast
+                                      ? 'Breakfast Included'
+                                      : 'Room only'}
+                                  </span>
+                                )}
+                                {result.yanoljaCancellationPolicy && (
+                                  <span
+                                    className={
+                                      result.yanoljaIsNonRefundable
+                                        ? 'text-rose-700 font-medium'
+                                        : 'text-emerald-700 font-medium'
+                                    }
+                                  >
+                                    {result.yanoljaIsNonRefundable ? '✕ ' : '✓ '}
+                                    {result.yanoljaCancellationPolicy}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
                           {result.category.description && (
                             <p className="text-xs text-stone-600 line-clamp-1 pt-1">
                               {result.category.description}
@@ -840,14 +907,17 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
 
                         <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
                           <div className="text-right">
-                            {result.category.base_price > result.ratePerNight && (
+                            {((cardInauguralInfo.isInauguralActive && cardRegularPrice > result.ratePerNight) ||
+                              cardHasYanoljaOffer) && (
                               <div className="flex items-center justify-end gap-1.5 mb-0.5">
-                                <span className="px-1.5 py-0.5 bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-extrabold uppercase rounded">
-                                  {hotel?.inaugural_offer?.badge_text || '🎉 Inaugural Offer'}
+                                <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9px] font-extrabold uppercase rounded">
+                                  {cardOfferBadge}
                                 </span>
-                                <span className="text-xs text-stone-400 line-through font-serif">
-                                  {formatINR(result.category.base_price)}
-                                </span>
+                                {cardRegularPrice > result.ratePerNight && (
+                                  <span className="text-xs text-stone-400 line-through font-serif">
+                                    {formatINR(cardRegularPrice)}
+                                  </span>
+                                )}
                               </div>
                             )}
                             <div className="text-lg font-bold text-stone-900 font-serif">
@@ -1324,12 +1394,16 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
 
               {/* Promo Code / Offer Status */}
               {isOfferAlreadyApplied ? (
-                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                    {hotel?.inaugural_offer?.badge_text || '🎉 Inaugural Offer'} Already Applied
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    {hasYanoljaLiveOffer && !priceInfo.isInauguralActive
+                      ? `${selectedResult?.yanoljaOfferTitle || 'Live Hotel Offer'}${selectedResult?.yanoljaSpecialDiscount ? ` (${selectedResult.yanoljaSpecialDiscount})` : ''} Already Applied`
+                      : priceInfo.isInauguralActive
+                      ? `${hotel?.inaugural_offer?.badge_text || '🎉 Inaugural Offer'} Already Applied`
+                      : 'Best Direct Tariff Already Applied'}
                   </span>
-                  <span className="text-[11px] text-amber-800 font-medium">
+                  <span className="text-[11px] text-emerald-800 font-medium">
                     No other offer or coupon can be combined
                   </span>
                 </div>
@@ -1391,7 +1465,14 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                       <span className="line-through">{formatINR(originalRoomTotal)}</span>
                     </div>
                     <div className="flex justify-between text-amber-800 font-semibold">
-                      <span>{hotel?.inaugural_offer?.badge_text || '🎉 Inaugural Offer'} Savings</span>
+                      <span>
+                        {hasYanoljaLiveOffer && !priceInfo.isInauguralActive
+                          ? `${selectedResult?.yanoljaOfferTitle || selectedResult?.yanoljaSpecialDiscount || 'Live Offer'}${selectedResult?.yanoljaSpecialDiscount && selectedResult?.yanoljaOfferTitle ? ` (${selectedResult.yanoljaSpecialDiscount})` : ''}`
+                          : priceInfo.isInauguralActive
+                          ? (hotel?.inaugural_offer?.badge_text || '🎉 Inaugural Offer')
+                          : 'Direct Tariff'}{' '}
+                        Savings
+                      </span>
                       <span>- {formatINR(inauguralSavings)}</span>
                     </div>
                   </>
@@ -1457,66 +1538,58 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
 
                 {/* COMPARISON CARDS (EXACT MATCH TO USER SCREENSHOT) */}
                 <div className="space-y-3">
-                  {/* CARD 1: EXCLUSIVE PREPAID OFFER */}
-                  <div
-                    onClick={() => setSelectedPaymentMethod('razorpay')}
-                    className={`rounded-2xl border-2 p-4 transition-all cursor-pointer relative ${
-                      selectedPaymentMethod === 'razorpay'
-                        ? 'border-emerald-600 bg-emerald-50/60 shadow-md ring-2 ring-emerald-600/20'
-                        : 'border-emerald-300 bg-emerald-50/20 hover:border-emerald-500'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 uppercase tracking-wider">
-                        <Crown className="w-4 h-4 text-emerald-600" />
-                        <span>Exclusive Offer</span>
-                      </div>
-                      {isPrepaidDiscountEligible && (
-                        <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-800 text-[11px] font-extrabold rounded-md border border-emerald-300">
-                          {prepaidDiscountPercent}% Off
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-baseline gap-2">
-                      {isPrepaidDiscountEligible && (
-                        <span className="text-stone-400 line-through text-xs font-mono">
-                          {formatINR(standardTaxableTotal)}
-                        </span>
-                      )}
-                      <span className="text-2xl sm:text-3xl font-extrabold text-emerald-700 font-mono">
-                        {formatINR(onlineTaxableTotal)}
-                      </span>
-                    </div>
-
-                    <p className="text-[11px] text-stone-500 mt-0.5">
-                      + {formatINR(onlineTaxAmount)} Taxes &amp; fees ({onlineGstRate}% GST)
-                    </p>
-
-                    <div className="pt-3 mt-3 border-t border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="text-[11px] text-stone-600 flex items-center gap-1">
-                        <CreditCard className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>Instant UPI (GPay/PhonePe), Cards, NetBanking</span>
-                      </div>
-                      <span
-                        className={`text-xs font-bold px-3 py-1.5 rounded-lg flex items-center justify-center gap-1 shrink-0 ${
-                          selectedPaymentMethod === 'razorpay'
-                            ? 'bg-emerald-700 text-white shadow-xs'
-                            : 'bg-emerald-100 text-emerald-800'
-                        }`}
-                      >
-                        <Tag className="w-3.5 h-3.5" />
-                        <span>
-                          {selectedPaymentMethod === 'razorpay'
-                            ? '✓ Selected • Pay Online'
-                            : `Get Offer (${formatINR(onlineGrandTotal)})`}
-                        </span>
-                      </span>
-                    </div>
-                  </div>
-
+                  {/* CARD 1 (TOP HIGHLIGHTED): PAY AT HOTEL */}
                   {paymentMode === 'both' && (
                     <>
+                      <div
+                        onClick={() => setSelectedPaymentMethod('pay_at_hotel')}
+                        className={`rounded-2xl border-2 p-4 transition-all cursor-pointer relative ${
+                          selectedPaymentMethod === 'pay_at_hotel'
+                            ? 'border-amber-700 bg-amber-50/75 shadow-md ring-2 ring-amber-600/20'
+                            : 'border-amber-300 bg-amber-50/25 hover:border-amber-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-900 uppercase tracking-wider">
+                            <CheckCircle2 className="w-4 h-4 text-amber-700" />
+                            <span>Pay at Hotel &bull; Zero Advance</span>
+                          </div>
+                          <span className="px-2.5 py-0.5 bg-amber-100 text-amber-900 text-[11px] font-extrabold rounded-md border border-amber-300 uppercase">
+                            Most Popular
+                          </span>
+                        </div>
+
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-2xl sm:text-3xl font-extrabold text-stone-900 font-mono">
+                            {formatINR(standardGrandTotal)}
+                          </span>
+                        </div>
+
+                        <p className="text-[11px] text-stone-500 mt-0.5">
+                          Total for 1 Room &bull; {nights} {nights === 1 ? 'Night' : 'Nights'} (Incl.{' '}
+                          {formatINR(standardTaxAmount)} Taxes &amp; fees &bull; {standardGstRate}% GST)
+                        </p>
+
+                        <div className="pt-3 mt-3 border-t border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <span className="text-[11px] text-stone-600">
+                            Pay upon check-in at front desk via Cash, UPI, or Card
+                          </span>
+                          <span
+                            className={`text-xs font-bold px-3 py-1.5 rounded-lg flex items-center justify-center gap-1 shrink-0 ${
+                              selectedPaymentMethod === 'pay_at_hotel'
+                                ? 'bg-amber-800 text-white shadow-xs'
+                                : 'bg-amber-100 text-amber-900 border border-amber-300'
+                            }`}
+                          >
+                            <span>
+                              {selectedPaymentMethod === 'pay_at_hotel'
+                                ? '✓ Selected • Pay at Hotel'
+                                : `Select Pay at Hotel (${formatINR(standardGrandTotal)})`}
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+
                       {/* DIVIDER: OR */}
                       <div className="relative py-1">
                         <div className="absolute inset-0 flex items-center">
@@ -1526,53 +1599,67 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                           <span className="bg-white px-3 border border-stone-200 rounded-full">OR</span>
                         </div>
                       </div>
-
-                      {/* CARD 2: STANDARD RATE - PAY AT HOTEL */}
-                      <div
-                        onClick={() => setSelectedPaymentMethod('pay_at_hotel')}
-                        className={`rounded-2xl border p-4 transition-all cursor-pointer ${
-                          selectedPaymentMethod === 'pay_at_hotel'
-                            ? 'border-amber-700 bg-amber-50/70 ring-2 ring-amber-600/20 shadow-xs'
-                            : 'border-stone-200 bg-white hover:border-stone-300'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="text-xs font-semibold text-stone-700">Standard Rate</span>
-                          <span className="px-2 py-0.5 bg-stone-100 text-stone-600 text-[10px] font-bold rounded uppercase">
-                            Pay at Hotel
-                          </span>
-                        </div>
-
-                        <div className="text-xl sm:text-2xl font-bold text-stone-900 font-mono">
-                          {formatINR(standardTaxableTotal)}
-                        </div>
-
-                        <p className="text-[11px] text-stone-500 mt-0.5">
-                          Total for 1 Room &bull; {nights} {nights === 1 ? 'Night' : 'Nights'} (+{' '}
-                          {formatINR(standardTaxAmount)} Taxes &amp; fees &bull; {standardGstRate}% GST)
-                        </p>
-
-                        <div className="pt-3 mt-3 border-t border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <span className="text-[11px] text-stone-500">
-                            Pay upon check-in at front desk via Cash, UPI, or Card
-                          </span>
-                          <span
-                            className={`text-xs font-bold px-3 py-1.5 rounded-lg flex items-center justify-center gap-1 shrink-0 ${
-                              selectedPaymentMethod === 'pay_at_hotel'
-                                ? 'bg-amber-800 text-white shadow-xs'
-                                : 'bg-stone-100 text-stone-700 border border-stone-300'
-                            }`}
-                          >
-                            <span>
-                              {selectedPaymentMethod === 'pay_at_hotel'
-                                ? '✓ Selected • Pay at Hotel'
-                                : `Select Room (${formatINR(standardGrandTotal)})`}
-                            </span>
-                          </span>
-                        </div>
-                      </div>
                     </>
                   )}
+
+                  {/* CARD 2 (BOTTOM): PAY ONLINE / EXCLUSIVE PREPAID OFFER */}
+                  <div
+                    onClick={() => setSelectedPaymentMethod('razorpay')}
+                    className={`rounded-2xl border p-4 transition-all cursor-pointer relative ${
+                      selectedPaymentMethod === 'razorpay'
+                        ? 'border-2 border-emerald-600 bg-emerald-50/60 shadow-md ring-2 ring-emerald-600/20'
+                        : 'border-stone-200 bg-white hover:border-emerald-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 uppercase tracking-wider">
+                        <Crown className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Pay Online &bull; Instant Offer</span>
+                      </div>
+                      {isPrepaidDiscountEligible && (
+                        <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-extrabold rounded border border-emerald-300">
+                          {prepaidDiscountPercent}% Off
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-baseline gap-2">
+                      {isPrepaidDiscountEligible && (
+                        <span className="text-stone-400 line-through text-xs font-mono">
+                          {formatINR(standardGrandTotal)}
+                        </span>
+                      )}
+                      <span className="text-xl sm:text-2xl font-bold text-emerald-700 font-mono">
+                        {formatINR(onlineGrandTotal)}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] text-stone-500 mt-0.5">
+                      Total for 1 Room &bull; {nights} {nights === 1 ? 'Night' : 'Nights'} (Incl.{' '}
+                      {formatINR(onlineTaxAmount)} Taxes &amp; fees &bull; {onlineGstRate}% GST)
+                    </p>
+
+                    <div className="pt-3 mt-3 border-t border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="text-[11px] text-stone-500 flex items-center gap-1">
+                        <CreditCard className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>Instant UPI (GPay/PhonePe), Cards, NetBanking</span>
+                      </div>
+                      <span
+                        className={`text-xs font-bold px-3 py-1.5 rounded-lg flex items-center justify-center gap-1 shrink-0 ${
+                          selectedPaymentMethod === 'razorpay'
+                            ? 'bg-emerald-700 text-white shadow-xs'
+                            : 'bg-stone-100 text-stone-700 border border-stone-300 hover:bg-emerald-50'
+                        }`}
+                      >
+                        <Tag className="w-3.5 h-3.5" />
+                        <span>
+                          {selectedPaymentMethod === 'razorpay'
+                            ? '✓ Selected • Pay Online'
+                            : `Pay Online (${formatINR(onlineGrandTotal)})`}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
             ) : (
