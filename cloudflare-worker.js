@@ -19,10 +19,16 @@ const spentOtpNonces = new Set();
 const failedOtpTokenAttempts = new Map();
 const revokedTokenIds = new Set();
 
-const EPHEMERAL_FALLBACK_BYTES = crypto.getRandomValues(new Uint8Array(32));
-const EPHEMERAL_FALLBACK_SECRET = Array.from(EPHEMERAL_FALLBACK_BYTES)
-  .map((b) => b.toString(16).padStart(2, '0'))
-  .join('');
+let _ephemeralFallbackSecret = '';
+function getEphemeralFallbackSecret() {
+  if (!_ephemeralFallbackSecret) {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    _ephemeralFallbackSecret = Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  return _ephemeralFallbackSecret;
+}
 
 const DEFAULT_PUBLIC_SUPABASE_URL = 'https://uaagbjoxehxmyhngyomv.supabase.co';
 const DEFAULT_PUBLIC_SUPABASE_ANON_KEY = 'sb_publishable_kQKQZaeaYhXZi1htiDjbgA_9oEMnW2t';
@@ -39,11 +45,23 @@ function getWorkerSupabaseConfig(env) {
 }
 
 function getOtpSecret(env) {
-  return String(env?.OTP_SIGNING_SECRET || env?.ADMIN_AUTH_SECRET || EPHEMERAL_FALLBACK_SECRET).trim();
+  const explicit = String(env?.OTP_SIGNING_SECRET || env?.ADMIN_AUTH_SECRET || '').trim();
+  if (explicit) return explicit;
+  const sharedEnv = String(
+    env?.ADMIN_PASSCODE || env?.SUPABASE_SERVICE_ROLE_KEY || env?.SUPABASE_SECRET_KEY || ''
+  ).trim();
+  if (sharedEnv) return `sms-cf-otp-v1:${sharedEnv}`;
+  return getEphemeralFallbackSecret();
 }
 
 function getAuthSecret(env) {
-  return String(env?.ADMIN_AUTH_SECRET || env?.OTP_SIGNING_SECRET || EPHEMERAL_FALLBACK_SECRET).trim();
+  const explicit = String(env?.ADMIN_AUTH_SECRET || env?.OTP_SIGNING_SECRET || '').trim();
+  if (explicit) return explicit;
+  const sharedEnv = String(
+    env?.ADMIN_PASSCODE || env?.SUPABASE_SERVICE_ROLE_KEY || env?.SUPABASE_SECRET_KEY || ''
+  ).trim();
+  if (sharedEnv) return `sms-cf-auth-v1:${sharedEnv}`;
+  return getEphemeralFallbackSecret();
 }
 
 function escapeHtml(raw) {
