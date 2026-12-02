@@ -13,6 +13,7 @@ import {
   CRMAgent,
   convertGoogleSheetToCsvUrl,
 } from '../../services/crmService';
+import { getStaffAuthHeaders } from '../../lib/authSession';
 import { getTodayLocalDateStr, getNextDayLocalDateStr } from '../../lib/utils';
 import {
   X,
@@ -674,7 +675,10 @@ export const EmailComposeModal: React.FC<EmailComposeModalProps> = ({
     try {
       const resp = await fetch('/api/crm/send-email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getStaffAuthHeaders(),
+        },
         body: JSON.stringify({
           to: toEmail.trim(),
           subject: subject.trim(),
@@ -1056,9 +1060,14 @@ alter table public.leads enable row level security;
 alter table public.app_settings enable row level security;
 alter table public.crm_bookings enable row level security;
 
-create policy "Public full access to leads" on public.leads for all using (true) with check (true);
-create policy "Public full access to app_settings" on public.app_settings for all using (true) with check (true);
-create policy "Public full access to crm_bookings" on public.crm_bookings for all using (true) with check (true);
+drop policy if exists "Public full access to leads" on public.leads;
+drop policy if exists "Public full access to app_settings" on public.app_settings;
+drop policy if exists "Public full access to crm_bookings" on public.crm_bookings;
+
+create policy "Authenticated full access to leads" on public.leads for all using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
+create policy "Public insert leads" on public.leads for insert with check (char_length(trim(coalesce(name, ''))) > 0 and char_length(trim(coalesce(phone, ''))) >= 6);
+create policy "Authenticated full access to app_settings" on public.app_settings for all using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
+create policy "Authenticated full access to crm_bookings" on public.crm_bookings for all using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
 
 alter publication supabase_realtime add table public.leads;`;
 

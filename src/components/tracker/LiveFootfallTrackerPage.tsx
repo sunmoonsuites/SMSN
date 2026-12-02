@@ -1,66 +1,120 @@
 import React, { useState, useEffect } from 'react';
 import { Hotel } from '../../types';
 import { BookingIntentWidget } from '../admin/BookingIntentWidget';
-import { Lock, KeyRound, ShieldCheck, ArrowRight, LogOut, Globe, Sparkles, RefreshCw } from 'lucide-react';
+import { Lock, KeyRound, ShieldCheck, LogOut, Globe } from 'lucide-react';
+import {
+  clearTrackerToken,
+  getStaffToken,
+  getTrackerToken,
+  setTrackerToken,
+} from '../../lib/authSession';
 
 interface LiveFootfallTrackerPageProps {
   hotel: Hotel | null;
   onNavigateToWebsite: () => void;
 }
 
-const TRACKER_AUTH_KEY = 'sms_tracker_auth_session';
-const DEFAULT_TRACKER_PIN = '1111';
-
 export const LiveFootfallTrackerPage: React.FC<LiveFootfallTrackerPageProps> = ({
   hotel,
   onNavigateToWebsite,
 }) => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      return sessionStorage.getItem(TRACKER_AUTH_KEY) === 'verified';
-    }
-    return false;
-  });
-
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() =>
+    Boolean(getTrackerToken() || getStaffToken())
+  );
+  const [isPinConfigured, setIsPinConfigured] = useState<boolean>(true);
   const [pin, setPin] = useState<string>('');
+  const [confirmPin, setConfirmPin] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
 
-  const handleVerify = (enteredPin: string) => {
+  const loadTrackerStatus = async () => {
+    try {
+      const resp = await fetch('/api/tracker/status', { cache: 'no-store' });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (typeof data?.configured === 'boolean') {
+          setIsPinConfigured(data.configured);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    loadTrackerStatus();
+  }, []);
+
+  const handleVerify = async (enteredPin: string) => {
+    const clean = enteredPin.trim();
+    if (clean.length < 4) {
+      setErrorMsg('Please enter at least 4 digits.');
+      return;
+    }
+
     setIsVerifying(true);
     setErrorMsg('');
 
-    setTimeout(() => {
-      if (enteredPin.trim() === DEFAULT_TRACKER_PIN) {
-        if (typeof window !== 'undefined') {
-          sessionStorage.setItem(TRACKER_AUTH_KEY, 'verified');
+    try {
+      if (!isPinConfigured) {
+        if (clean !== confirmPin.trim()) {
+          setErrorMsg('Confirmation PIN does not match.');
+          setIsVerifying(false);
+          return;
         }
-        setIsAuthenticated(true);
-        setErrorMsg('');
+        const resp = await fetch('/api/tracker/claim-pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: clean }),
+        });
+        const data = await resp.json().catch(() => null);
+        if (resp.ok && data?.success && data?.token) {
+          setTrackerToken(data.token);
+          setIsPinConfigured(true);
+          setIsAuthenticated(true);
+          setPin('');
+          setConfirmPin('');
+        } else {
+          setErrorMsg(data?.error || 'Could not configure Tracker PIN.');
+          await loadTrackerStatus();
+        }
       } else {
-        setErrorMsg('Invalid Security PIN. Please enter the correct 4-digit code.');
-        setPin('');
+        const resp = await fetch('/api/tracker/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: clean }),
+        });
+        const data = await resp.json().catch(() => null);
+        if (resp.ok && data?.success && data?.token) {
+          setTrackerToken(data.token);
+          setIsAuthenticated(true);
+          setErrorMsg('');
+          setPin('');
+        } else {
+          setErrorMsg(data?.error || 'Invalid Security PIN. Please try again.');
+          setPin('');
+        }
       }
+    } catch {
+      setErrorMsg('Network error verifying Tracker PIN.');
+    } finally {
       setIsVerifying(false);
-    }, 200);
+    }
   };
 
   const handlePinChange = (val: string) => {
-    const clean = val.replace(/\D/g, '').slice(0, 4);
+    const clean = val.replace(/\D/g, '').slice(0, 8);
     setPin(clean);
     if (errorMsg) setErrorMsg('');
-    if (clean.length === 4) {
-      handleVerify(clean);
-    }
   };
 
   const handleLock = () => {
-    if (typeof window !== 'undefined') {
-      sessionStorage.removeItem(TRACKER_AUTH_KEY);
-    }
+    clearTrackerToken();
     setIsAuthenticated(false);
     setPin('');
+    setConfirmPin('');
     setErrorMsg('');
+    loadTrackerStatus();
   };
 
   // If not authenticated, render secure passcode challenge
@@ -93,20 +147,22 @@ export const LiveFootfallTrackerPage: React.FC<LiveFootfallTrackerPageProps> = (
                 Live Footfall &amp; Leads Tracker
               </h1>
               <p className="text-xs text-stone-400 leading-relaxed max-w-xs mx-auto">
-                Direct access portal for Sun Moon Suites website visitors, booking clicks, and customer follow-up leads.
+                {isPinConfigured
+                  ? 'Enter your authorized Tracker PIN to view visitor analytics and leads.'
+                  : 'First-time setup: create a 4 to 8 digit security PIN for this tracker portal.'}
               </p>
             </div>
 
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (pin.length === 4) handleVerify(pin);
+                handleVerify(pin);
               }}
               className="space-y-5"
             >
               <div>
                 <label className="block text-xs font-semibold text-stone-300 uppercase tracking-wider mb-2 text-center">
-                  Enter 4-Digit Security PIN
+                  {isPinConfigured ? 'Enter Security PIN' : 'Create Security PIN (Min 4 Digits)'}
                 </label>
                 <div className="relative max-w-xs mx-auto">
                   <input
@@ -114,14 +170,33 @@ export const LiveFootfallTrackerPage: React.FC<LiveFootfallTrackerPageProps> = (
                     inputMode="numeric"
                     pattern="[0-9]*"
                     autoFocus
-                    maxLength={4}
+                    maxLength={8}
                     value={pin}
                     onChange={(e) => handlePinChange(e.target.value)}
                     placeholder="••••"
-                    className="w-full text-center tracking-[1em] text-2xl font-mono py-3 px-4 bg-stone-900 border-2 border-stone-700 rounded-xl text-amber-300 placeholder:text-stone-600 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-hidden transition-all"
+                    className="w-full text-center tracking-[0.75em] text-2xl font-mono py-3 px-4 bg-stone-900 border-2 border-stone-700 rounded-xl text-amber-300 placeholder:text-stone-600 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-hidden transition-all"
                   />
                   <KeyRound className="w-4 h-4 text-stone-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
+
+                {!isPinConfigured && (
+                  <div className="relative max-w-xs mx-auto mt-3">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      maxLength={8}
+                      value={confirmPin}
+                      onChange={(e) => {
+                        setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 8));
+                        if (errorMsg) setErrorMsg('');
+                      }}
+                      placeholder="Confirm PIN"
+                      className="w-full text-center tracking-[0.5em] text-lg font-mono py-2.5 px-4 bg-stone-900 border border-stone-700 rounded-xl text-amber-200 placeholder:text-stone-500 focus:border-amber-500 focus:outline-hidden transition-all"
+                    />
+                  </div>
+                )}
+
                 {errorMsg && (
                   <p className="text-xs text-rose-400 text-center font-medium mt-2 animate-shake">
                     {errorMsg}
@@ -129,39 +204,55 @@ export const LiveFootfallTrackerPage: React.FC<LiveFootfallTrackerPageProps> = (
                 )}
               </div>
 
-              {/* Number Buttons for Mobile ease */}
-              <div className="grid grid-cols-3 gap-2 max-w-xs mx-auto pt-1">
-                {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', 'OK'].map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      if (key === 'C') {
-                        setPin('');
-                        setErrorMsg('');
-                      } else if (key === 'OK') {
-                        if (pin.length === 4) handleVerify(pin);
-                      } else {
-                        handlePinChange(pin + key);
-                      }
-                    }}
-                    className={`py-3 rounded-lg font-mono text-sm font-bold transition-all cursor-pointer active:scale-95 ${
-                      key === 'OK'
-                        ? 'bg-amber-600 hover:bg-amber-500 text-white'
-                        : key === 'C'
-                        ? 'bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs'
-                        : 'bg-stone-900 hover:bg-stone-800 text-stone-200 border border-stone-800'
-                    }`}
-                  >
-                    {key}
-                  </button>
-                ))}
+              {isPinConfigured && (
+                <div className="grid grid-cols-3 gap-2 max-w-xs mx-auto pt-1">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', 'OK'].map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      disabled={isVerifying}
+                      onClick={() => {
+                        if (key === 'C') {
+                          setPin('');
+                          setErrorMsg('');
+                        } else if (key === 'OK') {
+                          handleVerify(pin);
+                        } else {
+                          handlePinChange(pin + key);
+                        }
+                      }}
+                      className={`py-3 rounded-lg font-mono text-sm font-bold transition-all cursor-pointer active:scale-95 ${
+                        key === 'OK'
+                          ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                          : key === 'C'
+                          ? 'bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs'
+                          : 'bg-stone-900 hover:bg-stone-800 text-stone-200 border border-stone-800'
+                      }`}
+                    >
+                      {key}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="max-w-xs mx-auto">
+                <button
+                  type="submit"
+                  disabled={isVerifying || pin.length < 4}
+                  className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider cursor-pointer transition-colors"
+                >
+                  {isVerifying
+                    ? 'Verifying...'
+                    : isPinConfigured
+                    ? 'Unlock Tracker'
+                    : 'Save PIN & Unlock'}
+                </button>
               </div>
 
               <div className="pt-2 text-center">
                 <span className="text-[11px] text-stone-500 flex items-center justify-center gap-1">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                  Protected with encrypted PIN authorization
+                  Protected with server-signed PIN authorization
                 </span>
               </div>
             </form>

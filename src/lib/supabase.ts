@@ -53,6 +53,21 @@ let cachedClient: SupabaseClient | null = null;
 let lastClientUrl = '';
 let lastClientKey = '';
 
+function isValidSupabaseBaseUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+      return false;
+    }
+    if (parsed.pathname !== '/' && parsed.pathname !== '') {
+      return false;
+    }
+    return /^[a-z0-9-]{4,64}\.supabase\.co$/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resilient fetch wrapper for Supabase:
  * Uses a 4-second timeout for direct browser requests and automatically falls back
@@ -61,6 +76,7 @@ let lastClientKey = '';
  */
 function createResilientSupabaseFetch(supabaseBaseUrl: string): typeof fetch {
   const cleanBase = supabaseBaseUrl.replace(/\/+$/, '');
+  const canUseProxy = isValidSupabaseBaseUrl(cleanBase);
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
@@ -76,8 +92,8 @@ function createResilientSupabaseFetch(supabaseBaseUrl: string): typeof fetch {
       return response;
     } catch (directError) {
       clearTimeout(timeoutId);
-      // Fallback to same-origin server-side proxy if target is Supabase
-      if (typeof window !== 'undefined' && rawUrl.startsWith(cleanBase)) {
+      // Fallback to same-origin server-side proxy if target is verified Supabase project
+      if (canUseProxy && typeof window !== 'undefined' && rawUrl.startsWith(cleanBase)) {
         const subPath = rawUrl.slice(cleanBase.length);
         const proxyHeaders = new Headers(init?.headers || {});
         proxyHeaders.set('x-supabase-target-base', cleanBase);
@@ -178,8 +194,12 @@ export async function testSupabaseConnection(
  * Save user-provided credentials to localStorage and update client
  */
 export function saveSupabaseConfig(url: string, anonKey: string): void {
+  const cleanUrl = url.trim().replace(/\/+$/, '');
+  if (!isValidSupabaseBaseUrl(cleanUrl)) {
+    throw new Error('Supabase URL must be a valid https://<project>.supabase.co domain.');
+  }
   if (typeof window !== 'undefined') {
-    localStorage.setItem(STORAGE_KEY_URL, url.trim());
+    localStorage.setItem(STORAGE_KEY_URL, cleanUrl);
     localStorage.setItem(STORAGE_KEY_KEY, anonKey.trim());
     cachedClient = null;
     window.dispatchEvent(new Event('supabase_config_updated'));

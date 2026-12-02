@@ -13,6 +13,7 @@ import {
 } from '../../services/galleryService';
 import { getSupabaseFallbackForMirroredMedia } from '../../services/mediaFallbackMap';
 import { uploadMultipleImagesToSupabase } from '../../services/storageService';
+import { getStaffAuthHeaders } from '../../lib/authSession';
 import { LoadingSpinner } from '../common/LoadingSpinner';
 import { EmptyState } from '../common/EmptyState';
 import { Modal } from '../common/Modal';
@@ -168,7 +169,10 @@ export const GalleryManagementView: React.FC<GalleryManagementViewProps> = ({ ho
     try {
       const response = await fetch('/api/gallery/ai-seo-optimize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getStaffAuthHeaders(),
+        },
         body: JSON.stringify({
           hotelName,
           address,

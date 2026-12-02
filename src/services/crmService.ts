@@ -1,7 +1,8 @@
 import Papa from 'papaparse';
 import { getSupabase } from '../lib/supabase';
 import { createBooking } from './bookingService';
-import { getTodayLocalDateStr, getNextDayLocalDateStr } from '../lib/utils';
+import { getTodayLocalDateStr } from '../lib/utils';
+import { getStaffAuthHeaders } from '../lib/authSession';
 
 export type LeadStatus = 'new' | 'contacted' | 'followup' | 'converted' | 'lost' | 'hot';
 export type LeadScore = 'HOT' | 'WARM' | 'COLD';
@@ -141,60 +142,7 @@ const LOCAL_LEADS_KEY = 'sms_luxury_crm_leads_v1';
 const LOCAL_SETTINGS_KEY = 'sms_luxury_crm_settings_v1';
 const LOCAL_AGENTS_KEY = 'sms_luxury_crm_agents_v1';
 
-export const DEFAULT_CRM_AGENTS: CRMAgent[] = [
-  {
-    id: 'crm-agent-admin-1',
-    full_name: 'Hotel Owner (Super Admin)',
-    email: 'sunmoonsuites@gmail.com',
-    phone: '+91 96678 13353',
-    role: 'ADMIN',
-    designation: 'Managing Director / Owner',
-    is_active: true,
-    permissions: ROLE_PRESET_PERMISSIONS.ADMIN,
-    password: 'admin123',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'crm-agent-priya',
-    full_name: 'Priya Verma',
-    email: 'priya@sunmoonsuites.in',
-    phone: '+91 98110 12345',
-    role: 'AGENT',
-    designation: 'Senior Sales & Reservations Specialist',
-    is_active: true,
-    permissions: ROLE_PRESET_PERMISSIONS.AGENT,
-    password: 'agent123',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'crm-agent-rohit',
-    full_name: 'Rohit Sharma',
-    email: 'rohit@sunmoonsuites.in',
-    phone: '+91 98110 54321',
-    role: 'AGENT',
-    designation: 'Lead Relationship Executive',
-    is_active: true,
-    permissions: ROLE_PRESET_PERMISSIONS.AGENT,
-    password: 'agent123',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'crm-agent-frontdesk',
-    full_name: 'Front Desk Reception',
-    email: 'reception@sunmoonsuites.in',
-    phone: '+91 96678 13353',
-    role: 'AGENT',
-    designation: 'Guest Relations & Front Desk Team',
-    is_active: true,
-    permissions: ROLE_PRESET_PERMISSIONS.AGENT,
-    password: 'staff123',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-];
+export const DEFAULT_CRM_AGENTS: CRMAgent[] = [];
 
 export const DEFAULT_LEAD_SYNC_CONFIG: LeadSyncConfig = {
   csvUrls: [],
@@ -571,8 +519,29 @@ export async function bulkDeleteCRMLeads(leadIds: string[]): Promise<boolean> {
   return true;
 }
 
+function sanitizeSettingForPublicStorage(key: string, value: any): any {
+  if (!value || typeof value !== 'object') return value;
+  if (key === 'meta_sync') {
+    return {
+      pageId: value.pageId || '',
+      accessToken: '',
+      lastSyncedAt: value.lastSyncedAt || undefined,
+    };
+  }
+  if (key === 'gmail_config') {
+    return {
+      user: value.user || DEFAULT_GMAIL_CRM_CONFIG.user,
+      pass: '',
+      workerUrl: value.workerUrl || '',
+      workerSecret: '',
+      senderName: value.senderName || DEFAULT_GMAIL_CRM_CONFIG.senderName,
+    };
+  }
+  return value;
+}
+
 /**
- * App Settings Persistence (`public.app_settings` + localStorage mirror)
+ * App Settings Persistence (`public.app_settings` + localStorage mirror; secrets sanitized)
  */
 export async function getCRMAppSettings(): Promise<{
   lead_sync: LeadSyncConfig;
@@ -585,6 +554,7 @@ export async function getCRMAppSettings(): Promise<{
   try {
     const raw = localStorage.getItem(LOCAL_SETTINGS_KEY);
     if (raw) localObj = JSON.parse(raw);
+    localStorage.removeItem(LOCAL_AGENTS_KEY);
   } catch {
     // ignore
   }
@@ -595,8 +565,8 @@ export async function getCRMAppSettings(): Promise<{
       const { data, error } = await supabase.from('app_settings').select('*');
       if (!error && Array.isArray(data)) {
         for (const row of data) {
-          if (row.key && row.value) {
-            localObj[row.key] = row.value;
+          if (row.key && row.value && row.key !== 'crm_agents') {
+            localObj[row.key] = sanitizeSettingForPublicStorage(row.key, row.value);
           }
         }
         localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(localObj));
@@ -608,18 +578,26 @@ export async function getCRMAppSettings(): Promise<{
 
   return {
     lead_sync: { ...DEFAULT_LEAD_SYNC_CONFIG, ...(localObj.lead_sync || {}) },
-    meta_sync: { ...DEFAULT_META_SYNC_CONFIG, ...(localObj.meta_sync || {}) },
-    gmail_config: { ...DEFAULT_GMAIL_CRM_CONFIG, ...(localObj.gmail_config || {}) },
+    meta_sync: {
+      ...DEFAULT_META_SYNC_CONFIG,
+      ...sanitizeSettingForPublicStorage('meta_sync', localObj.meta_sync || {}),
+    },
+    gmail_config: {
+      ...DEFAULT_GMAIL_CRM_CONFIG,
+      ...sanitizeSettingForPublicStorage('gmail_config', localObj.gmail_config || {}),
+    },
     reply_templates: { ...DEFAULT_REPLY_TEMPLATES, ...(localObj.reply_templates || {}) },
     crm_permissions: { ...DEFAULT_AGENT_PERMISSIONS, ...(localObj.crm_permissions || {}) },
   };
 }
 
 export async function saveCRMAppSetting(key: string, value: any): Promise<boolean> {
+  if (key === 'crm_agents') return true;
+  const sanitized = sanitizeSettingForPublicStorage(key, value);
   try {
     const raw = localStorage.getItem(LOCAL_SETTINGS_KEY);
     const localObj = raw ? JSON.parse(raw) : {};
-    localObj[key] = value;
+    localObj[key] = sanitized;
     localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(localObj));
   } catch {
     // ignore
@@ -631,7 +609,7 @@ export async function saveCRMAppSetting(key: string, value: any): Promise<boolea
       await supabase.from('app_settings').upsert(
         {
           key,
-          value,
+          value: sanitized,
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'key' }
@@ -643,51 +621,59 @@ export async function saveCRMAppSetting(key: string, value: any): Promise<boolea
   return true;
 }
 
+function mapServerStaffToCrmAgent(u: any): CRMAgent {
+  const rawCrmRole = String(u?.crm_role || '').toUpperCase();
+  const role: CRMAgentRole =
+    rawCrmRole === 'ADMIN' || rawCrmRole === 'MANAGER' || rawCrmRole === 'AGENT'
+      ? (rawCrmRole as CRMAgentRole)
+      : u?.role === 'SUPER ADMIN'
+      ? 'ADMIN'
+      : u?.role === 'ADMIN'
+      ? 'MANAGER'
+      : 'AGENT';
+
+  return {
+    id: String(u.id),
+    full_name: String(u.full_name || u.email || 'CRM Team Member'),
+    email: String(u.email || '').toLowerCase(),
+    phone: u.phone || '',
+    role,
+    designation: u.designation || (role === 'ADMIN' ? 'CRM Administrator' : 'Sales & Reservations'),
+    is_active: u.is_active !== false,
+    permissions:
+      u.crm_permissions && typeof u.crm_permissions === 'object'
+        ? u.crm_permissions
+        : ROLE_PRESET_PERMISSIONS[role] || ROLE_PRESET_PERMISSIONS.AGENT,
+    created_at: u.created_at || new Date().toISOString(),
+    updated_at: u.updated_at || u.created_at || new Date().toISOString(),
+  };
+}
+
 /**
- * Agent Management Functions (CRUD & RBAC)
+ * Agent Management Functions (Server-Authoritative CRUD & RBAC)
  */
 export async function getCRMAgents(): Promise<CRMAgent[]> {
-  let agents: CRMAgent[] = [];
   try {
-    const raw = localStorage.getItem(LOCAL_AGENTS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        agents = parsed;
+    localStorage.removeItem(LOCAL_AGENTS_KEY);
+  } catch {
+    // ignore
+  }
+  const headers = getStaffAuthHeaders();
+  if (!headers.Authorization) {
+    return [];
+  }
+  try {
+    const res = await fetch('/api/staff/users', { headers, cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data?.users)) {
+        return data.users.map(mapServerStaffToCrmAgent);
       }
     }
   } catch {
     // ignore
   }
-
-  const supabase = getSupabase();
-  if (supabase) {
-    try {
-      const { data, error } = await supabase
-        .from('app_settings')
-        .select('*')
-        .eq('key', 'crm_agents')
-        .maybeSingle();
-
-      if (!error && data?.value && Array.isArray(data.value) && data.value.length > 0) {
-        agents = data.value;
-        localStorage.setItem(LOCAL_AGENTS_KEY, JSON.stringify(agents));
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  if (agents.length === 0) {
-    agents = DEFAULT_CRM_AGENTS;
-    try {
-      localStorage.setItem(LOCAL_AGENTS_KEY, JSON.stringify(agents));
-    } catch {
-      // ignore
-    }
-  }
-
-  return agents;
+  return [];
 }
 
 export async function saveCRMAgent(
@@ -703,193 +689,105 @@ export async function saveCRMAgent(
     return { success: false, agent: {} as CRMAgent, error: 'Agent email address is required.' };
   }
 
-  const currentAgents = await getCRMAgents();
-  const nowIso = new Date().toISOString();
-
-  const targetId = agentData.id;
-  const existingIndex = targetId
-    ? currentAgents.findIndex((a) => a.id === targetId)
-    : currentAgents.findIndex((a) => a.email.toLowerCase() === cleanEmail);
-
-  let updatedAgent: CRMAgent;
-
   const role = agentData.role || 'AGENT';
   const permissions: CRMUserPermissions =
     agentData.permissions || ROLE_PRESET_PERMISSIONS[role] || ROLE_PRESET_PERMISSIONS.AGENT;
+  const staffRole = role === 'ADMIN' ? 'ADMIN' : 'FRONT DESK';
 
-  if (existingIndex >= 0) {
-    const existing = currentAgents[existingIndex];
-    updatedAgent = {
-      ...existing,
-      ...agentData,
-      id: existing.id,
-      full_name: cleanName,
-      email: cleanEmail,
-      role,
-      permissions,
-      updated_at: nowIso,
+  if (agentData.id) {
+    const res = await fetch(`/api/staff/users/${encodeURIComponent(agentData.id)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify({
+        full_name: cleanName,
+        phone: agentData.phone?.trim() || '',
+        designation: agentData.designation?.trim() || '',
+        role: staffRole,
+        crm_role: role,
+        crm_permissions: permissions,
+        is_active: agentData.is_active ?? true,
+        ...(agentData.password?.trim() ? { password: agentData.password.trim() } : {}),
+      }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.success || !body?.user) {
+      return { success: false, agent: {} as CRMAgent, error: body?.error || 'Failed to update agent.' };
+    }
+    return { success: true, agent: mapServerStaffToCrmAgent(body.user) };
+  }
+
+  const cleanPass = String(agentData.password || '').trim();
+  if (cleanPass.length < 6) {
+    return {
+      success: false,
+      agent: {} as CRMAgent,
+      error: 'Please set an initial password of at least 6 characters for the new agent.',
     };
-    currentAgents[existingIndex] = updatedAgent;
-  } else {
-    updatedAgent = {
-      id: `crm-agent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  }
+
+  const res = await fetch('/api/staff/users', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getStaffAuthHeaders(),
+    },
+    body: JSON.stringify({
       full_name: cleanName,
       email: cleanEmail,
       phone: agentData.phone?.trim() || '',
-      role,
       designation:
         agentData.designation?.trim() ||
         (role === 'ADMIN' ? 'CRM Administrator' : 'Sales & Lead Specialist'),
+      role: staffRole,
+      crm_role: role,
+      crm_permissions: permissions,
       is_active: agentData.is_active ?? true,
-      permissions,
-      password: agentData.password?.trim() || 'agent123',
-      created_at: nowIso,
-      updated_at: nowIso,
-    };
-    currentAgents.push(updatedAgent);
+      password: cleanPass,
+    }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body?.success || !body?.user) {
+    return { success: false, agent: {} as CRMAgent, error: body?.error || 'Failed to create agent.' };
   }
-
-  // 1. Save locally
-  try {
-    localStorage.setItem(LOCAL_AGENTS_KEY, JSON.stringify(currentAgents));
-  } catch {
-    // ignore
-  }
-
-  // 2. Persist to Supabase app_settings
-  await saveCRMAppSetting('crm_agents', currentAgents);
-
-  // 3. Synchronize with Staff Accounts for Portal Login
-  try {
-    const LOCAL_STAFF_KEY = 'pms_custom_staff_users';
-    const rawStaff = localStorage.getItem(LOCAL_STAFF_KEY);
-    let staffList: any[] = [];
-    if (rawStaff) {
-      try {
-        staffList = JSON.parse(rawStaff);
-      } catch {
-        staffList = [];
-      }
-    }
-    const staffRole = role === 'ADMIN' ? 'ADMIN' : 'FRONT DESK';
-    const existingStaffIdx = staffList.findIndex(
-      (s: any) => (s.email || '').toLowerCase() === cleanEmail
-    );
-
-    if (existingStaffIdx >= 0) {
-      staffList[existingStaffIdx] = {
-        ...staffList[existingStaffIdx],
-        full_name: cleanName,
-        phone: updatedAgent.phone,
-        password: updatedAgent.password || staffList[existingStaffIdx].password || 'agent123',
-        is_active: updatedAgent.is_active,
-        updated_at: nowIso,
-      };
-    } else {
-      staffList.push({
-        id: `staff-${Date.now()}`,
-        hotel_id: 'default-hotel-id',
-        email: cleanEmail,
-        full_name: cleanName,
-        phone: updatedAgent.phone || '',
-        role: staffRole,
-        is_active: updatedAgent.is_active,
-        password: updatedAgent.password || 'agent123',
-        created_at: nowIso,
-        updated_at: nowIso,
-      });
-    }
-    localStorage.setItem(LOCAL_STAFF_KEY, JSON.stringify(staffList));
-  } catch {
-    // ignore
-  }
-
-  return { success: true, agent: updatedAgent };
+  return { success: true, agent: mapServerStaffToCrmAgent(body.user) };
 }
 
 export async function deleteCRMAgent(
   agentId: string
 ): Promise<{ success: boolean; error?: string }> {
-  const currentAgents = await getCRMAgents();
-  const target = currentAgents.find((a) => a.id === agentId);
-
-  if (!target) {
-    return { success: false, error: 'Agent not found.' };
-  }
-
-  if (target.email === 'sunmoonsuites@gmail.com') {
-    return { success: false, error: 'Super Admin owner account cannot be deleted.' };
-  }
-
-  const filtered = currentAgents.filter((a) => a.id !== agentId);
-
   try {
-    localStorage.setItem(LOCAL_AGENTS_KEY, JSON.stringify(filtered));
-  } catch {
-    // ignore
+    const res = await fetch(`/api/staff/users/${encodeURIComponent(agentId)}`, {
+      method: 'DELETE',
+      headers: { ...getStaffAuthHeaders() },
+    });
+    const body = await res.json().catch(() => null);
+    return { success: Boolean(res.ok && body?.success), error: body?.error };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to delete agent.' };
   }
-
-  await saveCRMAppSetting('crm_agents', filtered);
-
-  // Clean up from staff accounts if needed
-  try {
-    const LOCAL_STAFF_KEY = 'pms_custom_staff_users';
-    const rawStaff = localStorage.getItem(LOCAL_STAFF_KEY);
-    if (rawStaff) {
-      const staffList = JSON.parse(rawStaff);
-      if (Array.isArray(staffList)) {
-        const updatedStaff = staffList.filter(
-          (s: any) => (s.email || '').toLowerCase() !== target.email.toLowerCase()
-        );
-        localStorage.setItem(LOCAL_STAFF_KEY, JSON.stringify(updatedStaff));
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  return { success: true };
 }
 
 export async function toggleAgentStatus(
   agentId: string,
   isActive: boolean
-): Promise<{ success: boolean }> {
-  const currentAgents = await getCRMAgents();
-  const targetIndex = currentAgents.findIndex((a) => a.id === agentId);
-  if (targetIndex >= 0) {
-    currentAgents[targetIndex].is_active = isActive;
-    currentAgents[targetIndex].updated_at = new Date().toISOString();
-
-    try {
-      localStorage.setItem(LOCAL_AGENTS_KEY, JSON.stringify(currentAgents));
-    } catch {
-      // ignore
-    }
-    await saveCRMAppSetting('crm_agents', currentAgents);
-
-    // Sync active state in staff accounts
-    try {
-      const LOCAL_STAFF_KEY = 'pms_custom_staff_users';
-      const rawStaff = localStorage.getItem(LOCAL_STAFF_KEY);
-      if (rawStaff) {
-        const staffList = JSON.parse(rawStaff);
-        if (Array.isArray(staffList)) {
-          const sIdx = staffList.findIndex(
-            (s: any) =>
-              (s.email || '').toLowerCase() === currentAgents[targetIndex].email.toLowerCase()
-          );
-          if (sIdx >= 0) {
-            staffList[sIdx].is_active = isActive;
-            localStorage.setItem(LOCAL_STAFF_KEY, JSON.stringify(staffList));
-          }
-        }
-      }
-    } catch {
-      // ignore
-    }
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/staff/users/${encodeURIComponent(agentId)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify({ is_active: isActive }),
+    });
+    const body = await res.json().catch(() => null);
+    return { success: Boolean(res.ok && body?.success), error: body?.error };
+  } catch {
+    return { success: false };
   }
-  return { success: true };
 }
 
 /**
@@ -969,7 +867,10 @@ export async function syncGoogleSheetsLeads(
     try {
       const resp = await fetch('/api/crm/fetch-sheet-csv', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getStaffAuthHeaders(),
+        },
         body: JSON.stringify({ url: exportUrl }),
       });
       const json = await resp.json();

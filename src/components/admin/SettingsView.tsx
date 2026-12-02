@@ -39,6 +39,7 @@ import { usePMSTheme } from '../../services/themeService';
 import { uploadImageToSupabase } from '../../services/storageService';
 import { GalleryPickerModal } from '../common/GalleryPickerModal';
 import { testGmailConfiguration } from '../../services/emailVerificationService';
+import { getStaffAuthHeaders } from '../../lib/authSession';
 import {
   Settings,
   Building,
@@ -363,6 +364,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     message?: string;
     error?: string;
   } | null>(null);
+  const [serverSecrets, setServerSecrets] = useState<{
+    dbVaultReady: boolean;
+    hasRazorpaySecret: boolean;
+    hasYanoljaApiKey: boolean;
+    hasGmailAppPassword: boolean;
+    hasBrevoApiKey: boolean;
+    hasResendApiKey: boolean;
+  }>({
+    dbVaultReady: false,
+    hasRazorpaySecret: false,
+    hasYanoljaApiKey: false,
+    hasGmailAppPassword: false,
+    hasBrevoApiKey: false,
+    hasResendApiKey: false,
+  });
+
+  const loadServerSecretsStatus = async () => {
+    try {
+      const resp = await fetch('/api/admin/integration-secrets', {
+        headers: { ...getStaffAuthHeaders() },
+        cache: 'no-store',
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (data && typeof data === 'object') {
+          setServerSecrets({
+            dbVaultReady: Boolean(data.dbVaultReady),
+            hasRazorpaySecret: Boolean(data.hasRazorpaySecret),
+            hasYanoljaApiKey: Boolean(data.hasYanoljaApiKey),
+            hasGmailAppPassword: Boolean(data.hasGmailAppPassword),
+            hasBrevoApiKey: Boolean(data.hasBrevoApiKey),
+            hasResendApiKey: Boolean(data.hasResendApiKey),
+          });
+          if (data.razorpayKeyId) {
+            setRazorpayKeyId((prev) => prev || String(data.razorpayKeyId));
+          }
+          if (data.senderEmail) {
+            setSenderEmail((prev) => prev || String(data.senderEmail));
+          }
+          if (data.senderName) {
+            setSenderName((prev) => prev || String(data.senderName));
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    loadServerSecretsStatus();
+  }, []);
 
   // Operation state
   const [isSaving, setIsSaving] = useState(false);
@@ -579,13 +632,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         yanolja_booking_url:
           yanoljaBookingUrl.trim() || 'https://letsbook.me/booking/sunmoonsuites',
         yanolja_hotel_code: yanoljaHotelCode.trim(),
-        yanolja_api_key: yanoljaApiKey.trim(),
         yanolja_api_endpoint:
           yanoljaApiEndpoint.trim() ||
           'https://live.ipms247.com/booking/reservation_api/listing.php',
         razorpay_enabled: razorpayEnabled,
         razorpay_key_id: razorpayKeyId.trim(),
-        razorpay_key_secret: razorpayKeySecret.trim(),
         payment_collection_mode: paymentCollectionMode,
         prepaid_discount_enabled: prepaidDiscountEnabled,
         prepaid_discount_percent: prepaidDiscountPercent,
@@ -603,11 +654,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       email_verification_config: {
         is_enabled: emailVerificationEnabled,
         sender_email: senderEmail.trim(),
-        gmail_app_password: gmailAppPassword.trim(),
         sender_name: senderName.trim(),
         google_client_id: googleClientId.trim(),
-        brevo_api_key: brevoApiKey.trim(),
-        resend_api_key: resendApiKey.trim(),
       },
       landmarks_list: landmarksList,
       cancellation_policy: cancellationPolicy.trim(),
@@ -621,6 +669,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         google_business: googleBusinessUrl.trim(),
       },
     };
+
+    // Save private integration secrets securely to backend runtime
+    const secretsResp = await fetch('/api/admin/integration-secrets', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify({
+        razorpayKeyId: razorpayKeyId.trim(),
+        razorpayKeySecret: razorpayKeySecret.trim(),
+        yanoljaApiKey: yanoljaApiKey.trim(),
+        senderEmail: senderEmail.trim(),
+        senderName: senderName.trim(),
+        gmailAppPassword: gmailAppPassword.trim(),
+        brevoApiKey: brevoApiKey.trim(),
+        resendApiKey: resendApiKey.trim(),
+      }),
+    }).catch(() => null);
+
+    if (secretsResp?.ok) {
+      const secretsResJson = await secretsResp.json().catch(() => null);
+      if (secretsResJson?.persistedToDatabase || secretsResJson?.persistedLocally) {
+        setRazorpayKeySecret('');
+        setGmailAppPassword('');
+        setBrevoApiKey('');
+        setResendApiKey('');
+        setYanoljaApiKey('');
+      }
+      await loadServerSecretsStatus();
+    }
 
     const res = await updateHotel(hotel.id, payload);
     setIsSaving(false);
@@ -636,7 +715,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Test Email Configuration handler (supports Gmail App Password, Brevo API, and Resend API)
   const handleTestEmail = async () => {
-    if (!gmailAppPassword.trim() && !brevoApiKey.trim() && !resendApiKey.trim()) {
+    const hasEmailProvider = Boolean(
+      gmailAppPassword.trim() ||
+        serverSecrets.hasGmailAppPassword ||
+        brevoApiKey.trim() ||
+        serverSecrets.hasBrevoApiKey ||
+        resendApiKey.trim() ||
+        serverSecrets.hasResendApiKey
+    );
+    if (!hasEmailProvider) {
       setEmailTestResult({
         success: false,
         error: 'Please enter a 16-character Google App Password or a Brevo/Resend API Key first.',
@@ -976,14 +1063,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <span>Email OTP Verification</span>
           <span
             className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-              emailVerificationEnabled && gmailAppPassword.trim()
+              emailVerificationEnabled &&
+              (gmailAppPassword.trim() ||
+                serverSecrets.hasGmailAppPassword ||
+                brevoApiKey.trim() ||
+                serverSecrets.hasBrevoApiKey ||
+                resendApiKey.trim() ||
+                serverSecrets.hasResendApiKey)
                 ? 'bg-emerald-100 text-emerald-800'
                 : emailVerificationEnabled
                 ? 'bg-amber-100 text-amber-800'
                 : 'bg-stone-200 text-stone-700'
             }`}
           >
-            {emailVerificationEnabled && gmailAppPassword.trim()
+            {emailVerificationEnabled &&
+            (gmailAppPassword.trim() ||
+              serverSecrets.hasGmailAppPassword ||
+              brevoApiKey.trim() ||
+              serverSecrets.hasBrevoApiKey ||
+              resendApiKey.trim() ||
+              serverSecrets.hasResendApiKey)
               ? 'Active'
               : emailVerificationEnabled
               ? 'Setup Needed'
@@ -2585,18 +2684,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-stone-700 mb-1">
-                    Razorpay Key Secret (For Instant Auto-Capture)
+                  <label className="flex items-center justify-between gap-1 font-bold uppercase tracking-wider text-stone-700 mb-1">
+                    <span>Razorpay Key Secret</span>
+                    {serverSecrets.hasRazorpaySecret && (
+                      <span className="text-[10px] font-extrabold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded normal-case">
+                        ✓ Saved
+                      </span>
+                    )}
                   </label>
                   <input
                     type="password"
-                    placeholder="Enter Key Secret from Razorpay"
+                    placeholder={
+                      serverSecrets.hasRazorpaySecret
+                        ? '•••••••••••••••••••• (Saved — enter new only to change)'
+                        : 'Enter Key Secret from Razorpay'
+                    }
                     value={razorpayKeySecret}
                     onChange={(e) => setRazorpayKeySecret(e.target.value)}
-                    className="w-full px-3 py-2 border border-stone-300 rounded-lg bg-white font-mono text-xs"
+                    className={`w-full px-3 py-2 border rounded-lg font-mono text-xs ${
+                      serverSecrets.hasRazorpaySecret && !razorpayKeySecret
+                        ? 'border-emerald-300 bg-emerald-50/40 placeholder:text-emerald-800'
+                        : 'border-stone-300 bg-white'
+                    }`}
                   />
-                  <p className="text-[10px] text-emerald-700 font-medium mt-1">
-                    ✓ Enables server-side order creation with automatic capture (payment_capture: 1).
+                  <p
+                    className={`text-[10px] font-medium mt-1 ${
+                      serverSecrets.hasRazorpaySecret ? 'text-emerald-700' : 'text-amber-800'
+                    }`}
+                  >
+                    {serverSecrets.hasRazorpaySecret
+                      ? serverSecrets.dbVaultReady
+                        ? '✓ Encrypted & permanently saved in Database Vault (hidden for security).'
+                        : '✓ Saved safely on server (hidden for security).'
+                      : '⚠ Not saved in vault yet — Please enter once and click Save All Settings.'}
                   </p>
                 </div>
 
@@ -2929,15 +3049,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <span
               className={`px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider shrink-0 ${
-                emailVerificationEnabled && gmailAppPassword.trim()
+                emailVerificationEnabled &&
+                (gmailAppPassword.trim() ||
+                  serverSecrets.hasGmailAppPassword ||
+                  brevoApiKey.trim() ||
+                  serverSecrets.hasBrevoApiKey ||
+                  resendApiKey.trim() ||
+                  serverSecrets.hasResendApiKey)
                   ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                   : emailVerificationEnabled
                   ? 'bg-amber-100 text-amber-800 border border-amber-300'
                   : 'bg-stone-100 text-stone-600 border border-stone-200'
               }`}
             >
-              {emailVerificationEnabled && gmailAppPassword.trim()
-                ? '✓ Active & Sending via Gmail'
+              {emailVerificationEnabled &&
+              (gmailAppPassword.trim() ||
+                serverSecrets.hasGmailAppPassword ||
+                brevoApiKey.trim() ||
+                serverSecrets.hasBrevoApiKey ||
+                resendApiKey.trim() ||
+                serverSecrets.hasResendApiKey)
+                ? '✓ Active & Sending via Server'
                 : emailVerificationEnabled
                 ? 'App Password Needed'
                 : 'Feature Disabled'}
@@ -3014,16 +3146,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="block font-bold uppercase tracking-wider text-stone-700 mb-1">
-                    Google App Password (16 Characters) *
+                  <label className="flex items-center justify-between gap-2 font-bold uppercase tracking-wider text-stone-700 mb-1">
+                    <span>Google App Password (16 Characters) *</span>
+                    {serverSecrets.hasGmailAppPassword && (
+                      <span className="text-[10px] font-extrabold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded normal-case">
+                        ✓ Saved &amp; Encrypted in Vault
+                      </span>
+                    )}
                   </label>
                   <div className="relative">
                     <input
                       type={showAppPassword ? 'text' : 'password'}
                       value={gmailAppPassword}
                       onChange={(e) => setGmailAppPassword(e.target.value)}
-                      placeholder="e.g. abcd efgh ijkl mnop"
-                      className="w-full px-3 py-2.5 pr-10 border border-stone-300 rounded-lg font-mono text-sm tracking-widest bg-stone-50 text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-700 font-bold"
+                      placeholder={
+                        serverSecrets.hasGmailAppPassword
+                          ? '•••••••••••••••• (Saved Safely — enter new only to change)'
+                          : 'e.g. abcd efgh ijkl mnop'
+                      }
+                      className={`w-full px-3 py-2.5 pr-10 border rounded-lg font-mono text-sm tracking-widest focus:outline-none focus:ring-2 focus:ring-amber-700 font-bold ${
+                        serverSecrets.hasGmailAppPassword && !gmailAppPassword
+                          ? 'border-emerald-300 bg-emerald-50/40 text-stone-900 placeholder:text-emerald-800 placeholder:tracking-normal placeholder:text-xs'
+                          : 'border-stone-300 bg-stone-50 text-stone-900'
+                      }`}
                     />
                     <button
                       type="button"
@@ -3034,8 +3179,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {showAppPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
-                  <span className="text-[11px] text-amber-900 mt-1 block font-medium">
-                    Spaces are automatically handled. Paste the 16-letter code generated by Google.
+                  <span
+                    className={`text-[11px] mt-1 block font-medium ${
+                      serverSecrets.hasGmailAppPassword ? 'text-emerald-700' : 'text-amber-900'
+                    }`}
+                  >
+                    {serverSecrets.hasGmailAppPassword
+                      ? '✓ Saved & encrypted in Database Vault (hidden for security). Leave blank unless you want to change it.'
+                      : '⚠ Not saved in vault yet — Please enter your 16-digit Google App Password once and click Save All Settings.'}
                   </span>
                 </div>
 
@@ -3061,7 +3212,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="password"
                         value={brevoApiKey}
                         onChange={(e) => setBrevoApiKey(e.target.value)}
-                        placeholder="xkeysib-xxxxxxxx..."
+                        placeholder={
+                          serverSecrets.hasBrevoApiKey
+                            ? 'Configured securely on server'
+                            : 'xkeysib-xxxxxxxx...'
+                        }
                         className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono bg-stone-50"
                       />
                       <span className="text-[10px] text-stone-400 mt-0.5 block">
@@ -3076,7 +3231,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         type="password"
                         value={resendApiKey}
                         onChange={(e) => setResendApiKey(e.target.value)}
-                        placeholder="re_xxxxxxxx..."
+                        placeholder={
+                          serverSecrets.hasResendApiKey
+                            ? 'Configured securely on server'
+                            : 're_xxxxxxxx...'
+                        }
                         className="w-full px-3 py-2 border border-stone-300 rounded-lg text-xs font-mono bg-stone-50"
                       />
                       <span className="text-[10px] text-stone-400 mt-0.5 block">
@@ -3200,7 +3359,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={handleTestEmail}
-                  disabled={isTestingEmail || !gmailAppPassword.trim()}
+                  disabled={
+                    isTestingEmail ||
+                    (!gmailAppPassword.trim() &&
+                      !serverSecrets.hasGmailAppPassword &&
+                      !brevoApiKey.trim() &&
+                      !serverSecrets.hasBrevoApiKey &&
+                      !resendApiKey.trim() &&
+                      !serverSecrets.hasResendApiKey)
+                  }
                   className="w-full sm:w-auto px-5 py-2.5 bg-stone-900 hover:bg-amber-800 disabled:opacity-50 text-white rounded-lg font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
                   <Send className="w-3.5 h-3.5" />

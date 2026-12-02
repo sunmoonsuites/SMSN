@@ -120,7 +120,6 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
   const [otpError, setOtpError] = useState('');
   const [otpSuccessMessage, setOtpSuccessMessage] = useState('');
   const [otpWarning, setOtpWarning] = useState('');
-  const [otpDevCode, setOtpDevCode] = useState('');
   const [otpCountdown, setOtpCountdown] = useState(0);
 
   // Check for verified Google session
@@ -231,9 +230,36 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
   const [confirmedBookingRef, setConfirmedBookingRef] = useState('');
   const [paidOnlineRef, setPaidOnlineRef] = useState('');
 
+  const [publicPaymentConfig, setPublicPaymentConfig] = useState<{
+    razorpayEnabled: boolean;
+    razorpayKeyId: string;
+  }>({ razorpayEnabled: false, razorpayKeyId: '' });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetch('/api/payments/public-config', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && typeof data === 'object') {
+          setPublicPaymentConfig({
+            razorpayEnabled: Boolean(data.razorpayEnabled),
+            razorpayKeyId: String(data.razorpayKeyId || '').trim(),
+          });
+        }
+      })
+      .catch(() => {});
+  }, [isOpen]);
+
   const engineConfig = hotel?.booking_engine_config ?? DEFAULT_BOOKING_ENGINE_CONFIG;
+  const effectiveRazorpayKeyId = (
+    engineConfig?.razorpay_key_id ||
+    publicPaymentConfig.razorpayKeyId ||
+    ''
+  ).trim();
   const isRazorpayActive = Boolean(
-    engineConfig?.razorpay_enabled && engineConfig?.razorpay_key_id?.trim()
+    engineConfig?.razorpay_enabled &&
+      effectiveRazorpayKeyId &&
+      (publicPaymentConfig.razorpayEnabled || Boolean(engineConfig?.razorpay_key_id?.trim()))
   );
   const paymentMode = isRazorpayActive
     ? engineConfig?.payment_collection_mode || 'both'
@@ -320,7 +346,6 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
     setOtpError('');
     setOtpSuccessMessage('');
     setOtpWarning('');
-    setOtpDevCode('');
 
     const res = await sendVerificationOtp(
       guestEmail.trim(),
@@ -334,11 +359,9 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
         setOtpSuccessMessage(
           res.message || `Verification code sent to ${guestEmail.trim()}. Please check your inbox or spam folder.`
         );
-        setOtpDevCode('');
         setOtpWarning('');
       } else {
         setOtpSuccessMessage(`Verification code active for ${guestEmail.trim()}.`);
-        if (res.devCode) setOtpDevCode(res.devCode);
         setOtpWarning('');
       }
       setOtpCountdown(30);
@@ -555,7 +578,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
   const taxAmount = isPrepaidSelected ? onlineTaxAmount : standardTaxAmount;
   const grandTotal = isPrepaidSelected ? onlineGrandTotal : standardGrandTotal;
 
-  const finalizeBookingRecord = async (paymentRef?: string) => {
+  const finalizeBookingRecord = async (paymentRef?: string, paymentProofToken?: string) => {
     if (!hotel?.id || !selectedResult) return;
     setIsSubmitting(true);
     setSubmitError('');
@@ -581,6 +604,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
       paymentStatus: paymentRef ? 'Paid' : 'Pending',
       paidAmount: paymentRef ? grandTotal : 0,
       paymentReference: paymentRef,
+      paymentProofToken,
     });
 
     setIsSubmitting(false);
@@ -648,8 +672,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                 checkIn,
                 checkOut,
               },
-              keyId: engineConfig.razorpay_key_id?.trim(),
-              keySecret: engineConfig.razorpay_key_secret?.trim(),
+              keyId: effectiveRazorpayKeyId,
             }),
           });
 
@@ -666,8 +689,14 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
           console.warn('Could not pre-create Razorpay order, continuing with direct checkout:', orderErr);
         }
 
+        if (!effectiveRazorpayKeyId) {
+          setIsSubmitting(false);
+          setSubmitError('Online payment is not configured yet. Please select Pay at Hotel.');
+          return;
+        }
+
         const rzpOptions: any = {
-          key: engineConfig.razorpay_key_id?.trim() || 'rzp_live_Tlj1KsZi0mp8sh',
+          key: effectiveRazorpayKeyId,
           amount: amountInPaise,
           currency: 'INR',
           name: hotel?.name || 'Sun Moon Suites',
@@ -684,27 +713,49 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
             color: '#92400e',
           },
           handler: async (response: any) => {
-            const payId = response?.razorpay_payment_id || `rzp_${Date.now()}`;
+            const payId = response?.razorpay_payment_id;
+            if (!payId || !response?.razorpay_signature) {
+              setIsSubmitting(false);
+              setSubmitError(
+                'Payment verification signature missing. Please contact Front Desk if charged.'
+              );
+              return;
+            }
 
-            // Step 2: Failsafe capture verification on server
             try {
-              await fetch('/api/payments/verify-and-capture', {
+              const verifyRes = await fetch('/api/payments/verify-and-capture', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                  razorpay_payment_id: response?.razorpay_payment_id,
+                  razorpay_payment_id: payId,
                   razorpay_order_id: response?.razorpay_order_id || razorpayOrderId,
                   razorpay_signature: response?.razorpay_signature,
                   amount: amountInPaise,
-                  keyId: engineConfig.razorpay_key_id?.trim(),
-                  keySecret: engineConfig.razorpay_key_secret?.trim(),
+                  keyId: effectiveRazorpayKeyId,
                 }),
               });
-            } catch (captureErr) {
-              console.warn('Auto-capture check warning (proceeding with booking confirmation):', captureErr);
+              const verifyData = await verifyRes.json().catch(() => null);
+              if (
+                !verifyRes.ok ||
+                !verifyData?.verified ||
+                !verifyData?.captured ||
+                !verifyData?.paymentProofToken
+              ) {
+                setIsSubmitting(false);
+                setSubmitError(
+                  verifyData?.error ||
+                    'Payment could not be verified on server. Please contact Front Desk if debited.'
+                );
+                return;
+              }
+              await finalizeBookingRecord(payId, verifyData.paymentProofToken);
+            } catch (captureErr: any) {
+              setIsSubmitting(false);
+              setSubmitError(
+                captureErr?.message ||
+                  'Payment verification failed due to a network error. Please contact Front Desk.'
+              );
             }
-
-            await finalizeBookingRecord(payId);
           },
           modal: {
             ondismiss: () => {
@@ -1133,7 +1184,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                     )}
 
                     {/* Enter 6-digit OTP code */}
-                    {(otpSuccessMessage || otpDevCode) && (
+                    {otpSuccessMessage && (
                       <div className="pt-2 space-y-2 border-t border-stone-100">
                         <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-600">
                           Enter 6-Digit OTP Code:
@@ -1159,18 +1210,6 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                             {isVerifyingOtp ? 'Verifying...' : 'Verify OTP'}
                           </button>
                         </div>
-
-                        {otpDevCode && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOtpCode(otpDevCode);
-                            }}
-                            className="w-full py-1.5 text-center text-xs text-amber-800 bg-amber-50 border border-dashed border-amber-300 rounded-lg hover:bg-amber-100 font-semibold cursor-pointer transition-colors"
-                          >
-                            ⚡ Auto-Fill Code: {otpDevCode}
-                          </button>
-                        )}
                       </div>
                     )}
                   </div>

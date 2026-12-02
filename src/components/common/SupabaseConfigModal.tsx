@@ -6,6 +6,7 @@ import {
   clearSupabaseConfig,
   testSupabaseConnection,
 } from '../../lib/supabase';
+import { getStaffAuthHeaders } from '../../lib/authSession';
 import { Database, CheckCircle2, AlertCircle, Copy, Check, ExternalLink } from 'lucide-react';
 
 interface SupabaseConfigModalProps {
@@ -75,28 +76,31 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
 
   const copySqlMigration = async () => {
     try {
-      const response = await fetch('/api/migrations/sql');
+      const response = await fetch('/api/migrations/sql', {
+        headers: { ...getStaffAuthHeaders() },
+      });
+      if (!response.ok) return;
       const text = await response.text();
       await navigator.clipboard.writeText(text);
       setCopiedSql(true);
       setTimeout(() => setCopiedSql(false), 3000);
     } catch {
-      // Fallback
-      setCopiedSql(true);
-      setTimeout(() => setCopiedSql(false), 3000);
+      // Ignore copy failure
     }
   };
 
   const copyRlsSql = async () => {
     try {
-      const response = await fetch('/api/migrations/rls-fix');
+      const response = await fetch('/api/migrations/rls-fix', {
+        headers: { ...getStaffAuthHeaders() },
+      });
+      if (!response.ok) return;
       const text = await response.text();
       await navigator.clipboard.writeText(text);
       setCopiedRlsSql(true);
       setTimeout(() => setCopiedRlsSql(false), 3000);
     } catch {
-      setCopiedRlsSql(true);
-      setTimeout(() => setCopiedRlsSql(false), 3000);
+      // Ignore copy failure
     }
   };
 
@@ -254,9 +258,9 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
             </button>
           </div>
           <div className="bg-stone-900 text-stone-300 p-3 rounded-lg text-xs font-mono max-h-24 overflow-y-auto select-all">
-            DROP POLICY IF EXISTS &quot;Staff manage guests&quot; ON public.guests;<br />
-            CREATE POLICY &quot;Allow all access to guests&quot; ON public.guests FOR ALL USING (true) WITH CHECK (true);<br />
-            -- Click &quot;Copy RLS Fix SQL&quot; to copy the complete fix for all tables!
+            DROP POLICY IF EXISTS &quot;Allow all access to guests&quot; ON public.guests;<br />
+            CREATE POLICY &quot;Authenticated manage guests&quot; ON public.guests FOR ALL USING (auth.role() = &#39;authenticated&#39;) WITH CHECK (auth.role() = &#39;authenticated&#39;);<br />
+            -- Click &quot;Copy RLS Fix SQL&quot; to copy the hardened RLS policy migration!
           </div>
         </div>
 

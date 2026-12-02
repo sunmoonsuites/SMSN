@@ -2,6 +2,8 @@ import express from 'express';
 import path from 'path';
 import crypto from 'crypto';
 import fs from 'fs';
+import dns from 'dns/promises';
+import net from 'net';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI, Type } from '@google/genai';
 
@@ -10,17 +12,728 @@ function getCliArg(flag: string): string | undefined {
   return idx !== -1 && idx + 1 < process.argv.length ? process.argv[idx + 1] : undefined;
 }
 
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function stripHeaderInjection(raw: unknown, maxLen = 200): string {
+  return String(raw ?? '')
+    .replace(/[\r\n\0]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function isValidSingleEmail(raw: unknown): boolean {
+  const email = String(raw ?? '').trim();
+  if (!email || email.length > 254 || /[\r\n\0<>]/.test(email)) return false;
+  return /^[^\s@,;:"()[\]\\]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email);
+}
+
+function timingSafeCompare(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(String(a)).digest();
+  const digestB = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+function hashSecretScrypt(secret: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(secret, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifySecretScrypt(secret: string, storedHash: string): boolean {
+  if (!storedHash || !storedHash.startsWith('scrypt:')) return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 3) return false;
+  const [, salt, hex] = parts;
+  if (!salt || !hex) return false;
+  const derived = crypto.scryptSync(secret, salt, 64);
+  const expected = Buffer.from(hex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function isPrivateIp(ip: string): boolean {
+  let cleanIp = ip.trim().toLowerCase();
+  if (cleanIp.startsWith('::ffff:')) {
+    cleanIp = cleanIp.slice(7);
+  }
+  const version = net.isIP(cleanIp);
+  if (version === 4) {
+    const octets = cleanIp.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    if (cleanIp === '::' || cleanIp === '::1') return true;
+    if (cleanIp.startsWith('fc') || cleanIp.startsWith('fd')) return true;
+    if (cleanIp.startsWith('fe80') || cleanIp.startsWith('fec0')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function isSafePublicUrl(
+  rawUrl: string,
+  allowedDomains?: string[]
+): Promise<{ safe: boolean; url?: URL; error?: string }> {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') {
+      return { safe: false, error: 'Only HTTPS URLs are permitted.' };
+    }
+    if (parsed.username || parsed.password) {
+      return { safe: false, error: 'Embedded URL credentials are not permitted.' };
+    }
+    if (parsed.port && parsed.port !== '443') {
+      return { safe: false, error: 'Non-standard ports are not permitted.' };
+    }
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === 'metadata.google.internal'
+    ) {
+      return { safe: false, error: 'Local or internal hostnames are not permitted.' };
+    }
+    if (allowedDomains && allowedDomains.length > 0) {
+      const matched = allowedDomains.some((d) => host === d || host.endsWith(`.${d}`));
+      if (!matched) {
+        return { safe: false, error: `Host "${host}" is not on the approved domain allowlist.` };
+      }
+    }
+    if (net.isIP(host)) {
+      if (isPrivateIp(host)) {
+        return { safe: false, error: 'Private or loopback IP addresses are not permitted.' };
+      }
+      return { safe: true, url: parsed };
+    }
+    const resolved = await dns.lookup(host, { all: true }).catch(() => []);
+    if (!resolved.length) {
+      return { safe: false, error: 'Unable to resolve destination host.' };
+    }
+    for (const addr of resolved) {
+      if (isPrivateIp(addr.address)) {
+        return { safe: false, error: 'Destination resolves to a private network IP address.' };
+      }
+    }
+    return { safe: true, url: parsed };
+  } catch {
+    return { safe: false, error: 'Invalid URL format.' };
+  }
+}
+
+const DEFAULT_PUBLIC_SUPABASE_URL = 'https://uaagbjoxehxmyhngyomv.supabase.co';
+const DEFAULT_PUBLIC_SUPABASE_ANON_KEY = 'sb_publishable_kQKQZaeaYhXZi1htiDjbgA_9oEMnW2t';
+
+function getServerSupabaseConfig() {
+  const url = String(
+    process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || DEFAULT_PUBLIC_SUPABASE_URL
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const anonKey = String(
+    process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || DEFAULT_PUBLIC_SUPABASE_ANON_KEY
+  ).trim();
+  const serviceKey = String(
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || ''
+  ).trim();
+  return { url, anonKey, serviceKey };
+}
+
+function isValidSupabaseTargetBase(rawBase: string): { valid: boolean; cleanBase?: string; error?: string } {
+  const raw = String(rawBase || '').trim().replace(/\/+$/, '');
+  if (!raw) return { valid: false, error: 'Supabase URL not configured on server' };
+
+  const configuredBase = String(
+    process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || DEFAULT_PUBLIC_SUPABASE_URL
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (configuredBase && raw.toLowerCase() === configuredBase.toLowerCase()) {
+    return { valid: true, cleanBase: configuredBase };
+  }
+
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+      return { valid: false, error: 'Invalid Supabase target URL scheme or authority.' };
+    }
+    if (parsed.pathname !== '/' && parsed.pathname !== '') {
+      return { valid: false, error: 'Supabase base URL must not include paths.' };
+    }
+    if (!/^[a-z0-9-]{4,64}\.supabase\.co$/i.test(parsed.hostname)) {
+      return { valid: false, error: 'Only verified *.supabase.co HTTPS project URLs are allowed.' };
+    }
+    return { valid: true, cleanBase: parsed.origin };
+  } catch {
+    return { valid: false, error: 'Invalid Supabase target base URL.' };
+  }
+}
+
 async function startServer() {
   const app = express();
   const cliPort = getCliArg('--port') || getCliArg('-p');
   const cliHost = getCliArg('--host') || '0.0.0.0';
 
-  // AI Studio environment constraint: Dev server must run on port 3000.
-  // In development, prefer CLI --port or 3000 (ignore Cloud Run PORT=8080).
   const isDevMode =
     process.env.npm_lifecycle_event === 'dev' ||
     process.env.NODE_ENV !== 'production';
   const PORT = Number(cliPort) || (isDevMode ? 3000 : Number(process.env.PORT) || 3000);
+
+  const EPHEMERAL_OTP_SECRET = crypto.randomBytes(32).toString('hex');
+  const EPHEMERAL_AUTH_SECRET = crypto.randomBytes(32).toString('hex');
+  const OTP_SECRET = process.env.OTP_SIGNING_SECRET || EPHEMERAL_OTP_SECRET;
+  const AUTH_SECRET = process.env.ADMIN_AUTH_SECRET || process.env.OTP_SIGNING_SECRET || EPHEMERAL_AUTH_SECRET;
+
+  // Integration secrets runtime cache (hydrated from encrypted Supabase Vault / local encrypted store / env)
+  const integrationSecrets = {
+    razorpayKeyId: (process.env.RAZORPAY_KEY_ID || '').trim(),
+    razorpayKeySecret: (process.env.RAZORPAY_KEY_SECRET || '').trim(),
+    yanoljaApiKey: (process.env.YANOLJA_API_KEY || '').trim(),
+    gmailUser: (process.env.GMAIL_USER || '').trim(),
+    gmailAppPassword: (process.env.GMAIL_APP_PASSWORD || '').trim().replace(/\s+/g, ''),
+    brevoApiKey: (process.env.BREVO_API_KEY || '').trim(),
+    resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
+    senderName: 'Sun Moon Suites',
+    crmWorkerUrl: (process.env.CRM_WORKER_URL || '').trim(),
+    crmWorkerSecret: (process.env.CRM_WORKER_SECRET || '').trim(),
+  };
+
+  const LOCAL_SECRETS_FILE = path.join(process.cwd(), '.integration_secrets.enc.json');
+  let localFallbackVaultKey = '';
+
+  function getEnvVaultSeed(): string {
+    return String(
+      process.env.VAULT_ENCRYPTION_KEY ||
+        process.env.ADMIN_AUTH_SECRET ||
+        process.env.ADMIN_PASSCODE ||
+        process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        process.env.SUPABASE_SECRET_KEY ||
+        ''
+    ).trim();
+  }
+
+  function getVaultAccessHash(seed: string): string {
+    return crypto.createHash('sha256').update(`sms-vault-access-v1:${seed}`).digest('hex');
+  }
+
+  function getVaultAesKey(seed: string): Buffer {
+    return crypto.createHash('sha256').update(`sms-vault-aes-v1:${seed}`).digest();
+  }
+
+  function encryptVaultPayload(data: Record<string, any>, seed: string): string {
+    const iv = crypto.randomBytes(12);
+    const key = getVaultAesKey(seed);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const plain = JSON.stringify(data);
+    const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `v1:${iv.toString('hex')}:${encrypted.toString('hex')}:${tag.toString('hex')}`;
+  }
+
+  function decryptVaultPayload(token: string, seed: string): Record<string, any> | null {
+    try {
+      if (!token || typeof token !== 'string' || !token.startsWith('v1:')) return null;
+      const parts = token.split(':');
+      if (parts.length !== 4) return null;
+      const [, ivHex, cipherHex, tagHex] = parts;
+      const iv = Buffer.from(ivHex, 'hex');
+      const encrypted = Buffer.from(cipherHex, 'hex');
+      const tag = Buffer.from(tagHex, 'hex');
+      const key = getVaultAesKey(seed);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
+      const parsed = JSON.parse(decrypted);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function applyDecryptedSecrets(parsed: Record<string, any> | null) {
+    if (!parsed) return;
+    if (typeof parsed.razorpayKeyId === 'string' && parsed.razorpayKeyId.trim()) {
+      integrationSecrets.razorpayKeyId = parsed.razorpayKeyId.trim();
+    }
+    if (typeof parsed.razorpayKeySecret === 'string' && parsed.razorpayKeySecret.trim()) {
+      integrationSecrets.razorpayKeySecret = parsed.razorpayKeySecret.trim();
+    }
+    if (typeof parsed.yanoljaApiKey === 'string' && parsed.yanoljaApiKey.trim()) {
+      integrationSecrets.yanoljaApiKey = parsed.yanoljaApiKey.trim();
+    }
+    if (typeof parsed.gmailUser === 'string' && parsed.gmailUser.trim()) {
+      integrationSecrets.gmailUser = parsed.gmailUser.trim();
+    }
+    if (typeof parsed.gmailAppPassword === 'string' && parsed.gmailAppPassword.trim()) {
+      integrationSecrets.gmailAppPassword = parsed.gmailAppPassword.trim().replace(/\s+/g, '');
+    }
+    if (typeof parsed.brevoApiKey === 'string' && parsed.brevoApiKey.trim()) {
+      integrationSecrets.brevoApiKey = parsed.brevoApiKey.trim();
+    }
+    if (typeof parsed.resendApiKey === 'string' && parsed.resendApiKey.trim()) {
+      integrationSecrets.resendApiKey = parsed.resendApiKey.trim();
+    }
+    if (typeof parsed.senderName === 'string' && parsed.senderName.trim()) {
+      integrationSecrets.senderName = parsed.senderName.trim();
+    }
+    if (typeof parsed.crmWorkerUrl === 'string') {
+      integrationSecrets.crmWorkerUrl = parsed.crmWorkerUrl.trim();
+    }
+    if (typeof parsed.crmWorkerSecret === 'string' && parsed.crmWorkerSecret.trim()) {
+      integrationSecrets.crmWorkerSecret = parsed.crmWorkerSecret.trim();
+    }
+  }
+
+  let lastVaultHydrateAt = 0;
+  let activeHydratePromise: Promise<void> | null = null;
+  let dbVaultReady = false;
+
+  async function persistIntegrationSecrets(): Promise<{ persistedToDatabase: boolean; persistedLocally: boolean }> {
+    const seed = getEnvVaultSeed() || localFallbackVaultKey;
+    let persistedLocally = false;
+    let persistedToDatabase = false;
+
+    if (seed) {
+      const encryptedPayload = encryptVaultPayload(integrationSecrets, seed);
+      try {
+        fs.writeFileSync(LOCAL_SECRETS_FILE, JSON.stringify({ encryptedPayload, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
+        persistedLocally = true;
+      } catch {
+        // Ignore local write error
+      }
+
+      const { url: sbUrl, anonKey, serviceKey } = getServerSupabaseConfig();
+      const envSeed = getEnvVaultSeed();
+      if (sbUrl && (serviceKey || (anonKey && envSeed))) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        try {
+          const accessHash = getVaultAccessHash(envSeed || seed);
+          if (serviceKey) {
+            const resp = await fetch(`${sbUrl}/rest/v1/private_integration_secrets?on_conflict=id`, {
+              method: 'POST',
+              signal: controller.signal,
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: serviceKey,
+                Authorization: `Bearer ${serviceKey}`,
+                Prefer: 'resolution=merge-duplicates,return=minimal',
+              },
+              body: JSON.stringify({
+                id: 'primary',
+                access_key_hash: accessHash,
+                encrypted_payload: encryptedPayload,
+                updated_at: new Date().toISOString(),
+              }),
+            });
+            if (resp.ok) persistedToDatabase = true;
+          } else {
+            const resp = await fetch(`${sbUrl}/rest/v1/rpc/upsert_integration_secrets_vault`, {
+              method: 'POST',
+              signal: controller.signal,
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: anonKey,
+                Authorization: `Bearer ${anonKey}`,
+              },
+              body: JSON.stringify({
+                p_id: 'primary',
+                p_access_hash: accessHash,
+                p_encrypted_payload: encryptedPayload,
+              }),
+            });
+            if (resp.ok) {
+              const okFlag = await resp.json().catch(() => false);
+              if (okFlag === true) persistedToDatabase = true;
+            }
+          }
+        } catch {
+          // Database vault table may not be created yet; local encrypted store remains active
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
+
+    if (persistedToDatabase) {
+      dbVaultReady = true;
+      lastVaultHydrateAt = Date.now();
+    }
+    return { persistedToDatabase, persistedLocally };
+  }
+
+  async function ensureSecretsHydrated(force = false): Promise<void> {
+    if (!force && Date.now() - lastVaultHydrateAt < 60_000 && lastVaultHydrateAt > 0) {
+      return;
+    }
+    if (activeHydratePromise) return activeHydratePromise;
+
+    activeHydratePromise = (async () => {
+      try {
+        const envSeed = getEnvVaultSeed();
+        const seed = envSeed || localFallbackVaultKey;
+
+        // 1. Local encrypted fallback file
+        if (seed && fs.existsSync(LOCAL_SECRETS_FILE)) {
+          try {
+            const raw = JSON.parse(fs.readFileSync(LOCAL_SECRETS_FILE, 'utf8'));
+            if (raw?.encryptedPayload) {
+              applyDecryptedSecrets(decryptVaultPayload(raw.encryptedPayload, seed));
+            }
+          } catch {
+            // ignore corrupted local cache
+          }
+        }
+
+        // 2. Supabase encrypted vault (survives restarts, redeploys & Cloudflare edge cold starts)
+        const { url: sbUrl, anonKey, serviceKey } = getServerSupabaseConfig();
+        let foundInVault = false;
+        if (sbUrl && (serviceKey || (anonKey && envSeed))) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3000);
+          try {
+            let ciphertext: string | null = null;
+            if (serviceKey) {
+              const resp = await fetch(
+                `${sbUrl}/rest/v1/private_integration_secrets?id=eq.primary&select=encrypted_payload&limit=1`,
+                {
+                  signal: controller.signal,
+                  headers: {
+                    apikey: serviceKey,
+                    Authorization: `Bearer ${serviceKey}`,
+                  },
+                }
+              );
+              if (resp.ok) {
+                dbVaultReady = true;
+                const rows = await resp.json().catch(() => []);
+                if (Array.isArray(rows) && rows[0]?.encrypted_payload) {
+                  ciphertext = String(rows[0].encrypted_payload);
+                }
+              }
+            } else if (envSeed) {
+              const resp = await fetch(`${sbUrl}/rest/v1/rpc/get_integration_secrets_vault`, {
+                method: 'POST',
+                signal: controller.signal,
+                headers: {
+                  'Content-Type': 'application/json',
+                  apikey: anonKey,
+                  Authorization: `Bearer ${anonKey}`,
+                },
+                body: JSON.stringify({
+                  p_id: 'primary',
+                  p_access_hash: getVaultAccessHash(envSeed),
+                }),
+              });
+              if (resp.ok) {
+                dbVaultReady = true;
+                const data = await resp.json().catch(() => null);
+                if (typeof data === 'string' && data.startsWith('v1:')) {
+                  ciphertext = data;
+                }
+              }
+            }
+
+            if (ciphertext && (envSeed || seed)) {
+              const decrypted = decryptVaultPayload(ciphertext, envSeed || seed);
+              if (decrypted) {
+                applyDecryptedSecrets(decrypted);
+                foundInVault = true;
+              }
+            }
+          } catch {
+            // Ignore transient fetch failure
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        // 3. One-time seamless bootstrap from legacy hotels row if vault is not yet populated
+        if (!foundInVault && (!integrationSecrets.razorpayKeySecret || !integrationSecrets.gmailAppPassword)) {
+          if (sbUrl && (serviceKey || anonKey)) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 3000);
+            try {
+              const authKey = serviceKey || anonKey;
+              const hResp = await fetch(
+                `${sbUrl}/rest/v1/hotels?select=id,logo_url&limit=1`,
+                {
+                  signal: controller.signal,
+                  headers: {
+                    apikey: authKey,
+                    Authorization: `Bearer ${authKey}`,
+                  },
+                }
+              );
+              if (hResp.ok) {
+                const rows = await hResp.json().catch(() => []);
+                const row = Array.isArray(rows) ? rows[0] : null;
+                const rawLogoUrl = typeof row?.logo_url === 'string' ? row.logo_url : '';
+                if (rawLogoUrl.startsWith('CMS_JSON::')) {
+                  try {
+                    const cms = JSON.parse(rawLogoUrl.slice('CMS_JSON::'.length));
+                    const bec = cms?.booking_engine_config || {};
+                    const evc = cms?.email_verification_config || {};
+                    let importedLegacy = false;
+                    if (!integrationSecrets.razorpayKeyId && typeof bec.razorpay_key_id === 'string' && bec.razorpay_key_id.trim()) {
+                      integrationSecrets.razorpayKeyId = bec.razorpay_key_id.trim();
+                      importedLegacy = true;
+                    }
+                    if (!integrationSecrets.razorpayKeySecret && typeof bec.razorpay_key_secret === 'string' && bec.razorpay_key_secret.trim()) {
+                      integrationSecrets.razorpayKeySecret = bec.razorpay_key_secret.trim();
+                      importedLegacy = true;
+                    }
+                    if (!integrationSecrets.yanoljaApiKey && typeof bec.yanolja_api_key === 'string' && bec.yanolja_api_key.trim()) {
+                      integrationSecrets.yanoljaApiKey = bec.yanolja_api_key.trim();
+                      importedLegacy = true;
+                    }
+                    if (!integrationSecrets.gmailUser && typeof evc.sender_email === 'string' && evc.sender_email.trim()) {
+                      integrationSecrets.gmailUser = evc.sender_email.trim();
+                    }
+                    if (!integrationSecrets.senderName && typeof evc.sender_name === 'string' && evc.sender_name.trim()) {
+                      integrationSecrets.senderName = evc.sender_name.trim();
+                    }
+                    if (!integrationSecrets.gmailAppPassword && typeof evc.gmail_app_password === 'string' && evc.gmail_app_password.trim()) {
+                      integrationSecrets.gmailAppPassword = evc.gmail_app_password.trim().replace(/\s+/g, '');
+                      importedLegacy = true;
+                    }
+                    if (!integrationSecrets.brevoApiKey && typeof evc.brevo_api_key === 'string' && evc.brevo_api_key.trim()) {
+                      integrationSecrets.brevoApiKey = evc.brevo_api_key.trim();
+                      importedLegacy = true;
+                    }
+                    if (!integrationSecrets.resendApiKey && typeof evc.resend_api_key === 'string' && evc.resend_api_key.trim()) {
+                      integrationSecrets.resendApiKey = evc.resend_api_key.trim();
+                      importedLegacy = true;
+                    }
+                    if (importedLegacy && dbVaultReady) {
+                      await persistIntegrationSecrets().catch(() => {});
+                    }
+                  } catch {
+                    // ignore malformed CMS JSON
+                  }
+                }
+              }
+            } catch {
+              // ignore
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+        }
+
+        lastVaultHydrateAt = Date.now();
+      } finally {
+        activeHydratePromise = null;
+      }
+    })();
+
+    return activeHydratePromise;
+  }
+
+  // Staff / CRM / Tracker persistent salted scrypt hash store (gitignored)
+  interface StoredStaffRecord {
+    id: string;
+    hotel_id: string;
+    full_name: string;
+    email: string;
+    phone?: string;
+    designation?: string;
+    role: 'SUPER ADMIN' | 'ADMIN' | 'FRONT DESK' | 'HOUSEKEEPING' | 'ACCOUNTS';
+    crm_role?: 'ADMIN' | 'MANAGER' | 'AGENT';
+    crm_permissions?: Record<string, boolean>;
+    is_active: boolean;
+    created_at: string;
+    passwordHash?: string;
+  }
+
+  interface StaffAuthFile {
+    users: StoredStaffRecord[];
+    trackerPinHash?: string;
+    vaultKey?: string;
+  }
+
+  const STAFF_AUTH_FILE = path.join(process.cwd(), '.staff_auth_hashes.json');
+  const DEFAULT_STAFF_ROSTER: StoredStaffRecord[] = [
+    {
+      id: 'staff-superadmin-1',
+      hotel_id: 'ca8ca4c4-d493-490f-8d30-774e8fca42b6',
+      full_name: 'Rajesh Kumar',
+      email: 'sunmoonsuites@gmail.com',
+      phone: '+91 8586868442',
+      designation: 'Managing Director & Owner',
+      role: 'SUPER ADMIN',
+      crm_role: 'ADMIN',
+      crm_permissions: { viewLeads: true, addLeads: true, editLeads: true, deleteLeads: true, leadsSettings: true },
+      is_active: true,
+      created_at: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'staff-admin-2',
+      hotel_id: 'ca8ca4c4-d493-490f-8d30-774e8fca42b6',
+      full_name: 'Amit Sharma',
+      email: 'manager@sunmoonsuites.in',
+      phone: '+91 98110 22334',
+      designation: 'Reservations Manager',
+      role: 'ADMIN',
+      crm_role: 'MANAGER',
+      crm_permissions: { viewLeads: true, addLeads: true, editLeads: true, deleteLeads: false, leadsSettings: true },
+      is_active: true,
+      created_at: '2026-01-02T00:00:00.000Z',
+    },
+    {
+      id: 'staff-frontdesk-3',
+      hotel_id: 'ca8ca4c4-d493-490f-8d30-774e8fca42b6',
+      full_name: 'Priya Verma',
+      email: 'frontdesk@sunmoonsuites.in',
+      role: 'FRONT DESK',
+      is_active: true,
+      created_at: '2026-01-03T00:00:00.000Z',
+    },
+    {
+      id: 'staff-hk-4',
+      hotel_id: 'ca8ca4c4-d493-490f-8d30-774e8fca42b6',
+      full_name: 'Suresh Yadav',
+      email: 'housekeeping@sunmoonsuites.in',
+      role: 'HOUSEKEEPING',
+      is_active: true,
+      created_at: '2026-01-04T00:00:00.000Z',
+    },
+    {
+      id: 'staff-accounts-5',
+      hotel_id: 'ca8ca4c4-d493-490f-8d30-774e8fca42b6',
+      full_name: 'Neha Gupta',
+      email: 'accounts@sunmoonsuites.in',
+      role: 'ACCOUNTS',
+      is_active: true,
+      created_at: '2026-01-05T00:00:00.000Z',
+    },
+    {
+      id: 'crm-agent-3',
+      hotel_id: 'ca8ca4c4-d493-490f-8d30-774e8fca42b6',
+      full_name: 'Aarav Kapoor',
+      email: 'sales1@sunmoonsuites.in',
+      phone: '+91 99581 77889',
+      designation: 'Senior Sales Specialist',
+      role: 'FRONT DESK',
+      crm_role: 'AGENT',
+      crm_permissions: { viewLeads: true, addLeads: true, editLeads: true, deleteLeads: false, leadsSettings: false },
+      is_active: true,
+      created_at: '2026-01-06T00:00:00.000Z',
+    },
+  ];
+
+  let staffAuthState: StaffAuthFile = {
+    users: DEFAULT_STAFF_ROSTER.map((u) => ({ ...u })),
+  };
+
+  try {
+    if (fs.existsSync(STAFF_AUTH_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STAFF_AUTH_FILE, 'utf8'));
+      if (parsed && Array.isArray(parsed.users) && parsed.users.length > 0) {
+        staffAuthState = parsed;
+      } else if (parsed && typeof parsed.trackerPinHash === 'string') {
+        staffAuthState.trackerPinHash = parsed.trackerPinHash;
+      }
+      if (parsed && typeof parsed.vaultKey === 'string' && parsed.vaultKey.trim()) {
+        localFallbackVaultKey = parsed.vaultKey.trim();
+      }
+    }
+  } catch {
+    // Use clean defaults
+  }
+
+  if (!localFallbackVaultKey) {
+    localFallbackVaultKey = crypto.randomBytes(32).toString('hex');
+  }
+
+  function saveStaffAuthState() {
+    try {
+      staffAuthState.vaultKey = localFallbackVaultKey;
+      fs.writeFileSync(STAFF_AUTH_FILE, JSON.stringify(staffAuthState, null, 2), 'utf-8');
+    } catch (e) {
+      console.warn('[StaffAuth] Failed saving auth store:', e);
+    }
+  }
+
+  function sanitizeStaffForClient(u: StoredStaffRecord) {
+    const { passwordHash: _ignored, ...safe } = u;
+    return safe;
+  }
+
+  function isStaffAuthInitialized(): boolean {
+    if (Boolean(process.env.ADMIN_PASSCODE?.trim())) return true;
+    return staffAuthState.users.some((u) => Boolean(u.passwordHash));
+  }
+
+  function signSessionToken(payload: Record<string, any>, ttlMs = 12 * 60 * 60 * 1000): string {
+    const body = {
+      ...payload,
+      jti: payload.jti || crypto.randomBytes(12).toString('hex'),
+      iat: Date.now(),
+      exp: payload.exp || Date.now() + ttlMs,
+    };
+    const encoded = Buffer.from(JSON.stringify(body), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', AUTH_SECRET).update(encoded).digest('base64url');
+    return `${encoded}.${sig}`;
+  }
+
+  const revokedTokenIds = new Set<string>();
+
+  function verifySessionToken(token?: string | null): any | null {
+    try {
+      if (!token || typeof token !== 'string') return null;
+      const parts = token.trim().split('.');
+      if (parts.length !== 2) return null;
+      const [encoded, sig] = parts;
+      if (!encoded || !sig) return null;
+      const expectedSig = crypto.createHmac('sha256', AUTH_SECRET).update(encoded).digest('base64url');
+      if (!timingSafeCompare(sig, expectedSig)) return null;
+      const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+      if (!parsed || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
+      if (parsed.jti && revokedTokenIds.has(parsed.jti)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function extractBearerToken(req: express.Request): string | null {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.toLowerCase().startsWith('bearer ')) {
+      return authHeader.slice(7).trim();
+    }
+    return null;
+  }
+
+  const requireStaffAuth: express.RequestHandler = (req, res, next) => {
+    const token = extractBearerToken(req);
+    const payload = verifySessionToken(token);
+    if (!payload || payload.scope !== 'staff') {
+      return res.status(401).json({
+        success: false,
+        error: 'Authentication required. Please sign in through the Staff Portal or CRM.',
+      });
+    }
+    (req as any).staffUser = payload.user;
+    (req as any).staffTokenPayload = payload;
+    next();
+  };
 
   app.use(express.json({ limit: '10mb' }));
 
@@ -35,14 +748,14 @@ async function startServer() {
   });
 
   // 2. System Status check (Checks server-side environment secrets without revealing them)
-  app.get('/api/system-status', (req, res) => {
-    const hasSupabaseUrl = Boolean(process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL);
-    const hasSupabaseAnonKey = Boolean(process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY);
-    const hasSupabaseServiceKey = Boolean(
-      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY
-    );
-    const hasRazorpayKeyId = Boolean(process.env.RAZORPAY_KEY_ID);
-    const hasRazorpaySecret = Boolean(process.env.RAZORPAY_KEY_SECRET);
+  app.get('/api/system-status', async (_req, res) => {
+    await ensureSecretsHydrated().catch(() => {});
+    const { url: sbUrl, anonKey, serviceKey } = getServerSupabaseConfig();
+    const hasSupabaseUrl = Boolean(sbUrl);
+    const hasSupabaseAnonKey = Boolean(anonKey);
+    const hasSupabaseServiceKey = Boolean(serviceKey);
+    const hasRazorpayKeyId = Boolean(integrationSecrets.razorpayKeyId || process.env.RAZORPAY_KEY_ID);
+    const hasRazorpaySecret = Boolean(integrationSecrets.razorpayKeySecret || process.env.RAZORPAY_KEY_SECRET);
 
     res.json({
       supabase: {
@@ -62,32 +775,455 @@ async function startServer() {
     });
   });
 
-  // Helper to resolve Razorpay credentials from request, environment, or hotel config
+  // 2b. Staff, CRM & Footfall Tracker Server-Side Authentication Routes
+  app.get('/api/staff/setup-status', (_req, res) => {
+    return res.json({
+      initialized: isStaffAuthInitialized(),
+      envPasscodeConfigured: Boolean(process.env.ADMIN_PASSCODE?.trim()),
+    });
+  });
+
+  app.post('/api/staff/claim-admin', (req, res) => {
+    if (isStaffAuthInitialized()) {
+      return res.status(403).json({
+        success: false,
+        error: 'Admin access is already initialized. Please sign in with your password.',
+      });
+    }
+    const { email, fullName, password } = req.body || {};
+    const cleanPass = String(password || '').trim();
+    if (cleanPass.length < 8) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please choose an Admin password of at least 8 characters.',
+      });
+    }
+
+    const targetEmail = String(email || 'sunmoonsuites@gmail.com').toLowerCase().trim();
+    if (!isValidSingleEmail(targetEmail)) {
+      return res.status(400).json({ success: false, error: 'Valid work email is required.' });
+    }
+
+    let user = staffAuthState.users.find((u) => u.email.toLowerCase() === targetEmail);
+    if (!user) {
+      user = {
+        id: `staff-${Date.now()}`,
+        hotel_id: 'ca8ca4c4-d493-490f-8d30-774e8fca42b6',
+        full_name: String(fullName || 'Property Administrator').trim(),
+        email: targetEmail,
+        role: 'SUPER ADMIN',
+        crm_role: 'ADMIN',
+        crm_permissions: { viewLeads: true, addLeads: true, editLeads: true, deleteLeads: true, leadsSettings: true },
+        is_active: true,
+        created_at: new Date().toISOString(),
+      };
+      staffAuthState.users.unshift(user);
+    } else if (fullName && String(fullName).trim()) {
+      user.full_name = String(fullName).trim();
+    }
+
+    user.passwordHash = hashSecretScrypt(cleanPass);
+    user.is_active = true;
+    saveStaffAuthState();
+
+    const safeUser = sanitizeStaffForClient(user);
+    const token = signSessionToken({ scope: 'staff', user: safeUser });
+    return res.json({ success: true, token, user: safeUser });
+  });
+
+  app.post('/api/staff/login', async (req, res) => {
+    try {
+      const { email, password, supabaseAccessToken } = req.body || {};
+
+      // Option A: Exchange verified Supabase Auth JWT for a staff session token
+      if (supabaseAccessToken && typeof supabaseAccessToken === 'string') {
+        const sbUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+        const sbAnon = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+        if (!sbUrl || !sbAnon) {
+          return res.status(503).json({
+            success: false,
+            error: 'Supabase authentication exchange is not configured on server.',
+          });
+        }
+        const userResp = await fetch(`${sbUrl}/auth/v1/user`, {
+          headers: {
+            apikey: sbAnon,
+            Authorization: `Bearer ${supabaseAccessToken}`,
+          },
+        });
+        if (!userResp.ok) {
+          return res.status(401).json({ success: false, error: 'Invalid or expired Supabase session.' });
+        }
+        const sbUser: any = await userResp.json().catch(() => null);
+        const sbEmail = String(sbUser?.email || '').toLowerCase().trim();
+        if (!sbEmail) {
+          return res.status(401).json({ success: false, error: 'Verified email missing in session.' });
+        }
+        const matched = staffAuthState.users.find(
+          (u) => u.email.toLowerCase() === sbEmail && u.is_active
+        );
+        if (!matched) {
+          return res.status(403).json({
+            success: false,
+            error: `Account ${sbEmail} is not authorized on the active staff roster.`,
+          });
+        }
+        const safeUser = sanitizeStaffForClient(matched);
+        const token = signSessionToken({ scope: 'staff', user: safeUser });
+        return res.json({ success: true, token, user: safeUser });
+      }
+
+      // Option B: Email + Password verification against salted scrypt hash or ADMIN_PASSCODE/STAFF_PASSCODE
+      const cleanEmail = String(email || '').toLowerCase().trim();
+      const cleanPass = String(password || '');
+      if (!cleanEmail || !cleanPass) {
+        return res.status(400).json({ success: false, error: 'Work email and password are required.' });
+      }
+
+      const staffUser = staffAuthState.users.find((u) => u.email.toLowerCase() === cleanEmail);
+      if (!staffUser) {
+        return res.status(401).json({ success: false, error: 'Invalid email or password.' });
+      }
+      if (!staffUser.is_active) {
+        return res.status(403).json({ success: false, error: 'This account is suspended. Contact Super Admin.' });
+      }
+
+      let valid = false;
+      if (staffUser.passwordHash && verifySecretScrypt(cleanPass, staffUser.passwordHash)) {
+        valid = true;
+      } else if (
+        (staffUser.role === 'SUPER ADMIN' || staffUser.role === 'ADMIN') &&
+        process.env.ADMIN_PASSCODE?.trim() &&
+        timingSafeCompare(cleanPass, process.env.ADMIN_PASSCODE.trim())
+      ) {
+        valid = true;
+      } else if (
+        process.env.STAFF_PASSCODE?.trim() &&
+        timingSafeCompare(cleanPass, process.env.STAFF_PASSCODE.trim())
+      ) {
+        valid = true;
+      }
+
+      if (!valid) {
+        return res.status(401).json({
+          success: false,
+          error: isStaffAuthInitialized()
+            ? 'Invalid email or password.'
+            : 'No admin password configured yet. Please complete first-run setup.',
+        });
+      }
+
+      const safeUser = sanitizeStaffForClient(staffUser);
+      const token = signSessionToken({ scope: 'staff', user: safeUser });
+      return res.json({ success: true, token, user: safeUser });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Sign-in error.' });
+    }
+  });
+
+  app.get('/api/staff/session', requireStaffAuth, (req, res) => {
+    return res.json({ authenticated: true, user: (req as any).staffUser });
+  });
+
+  app.post('/api/staff/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    const payload = verifySessionToken(token);
+    if (payload?.jti) {
+      revokedTokenIds.add(payload.jti);
+      if (revokedTokenIds.size > 5000) {
+        const first = revokedTokenIds.values().next().value;
+        if (first) revokedTokenIds.delete(first);
+      }
+    }
+    return res.json({ success: true });
+  });
+
+  app.get('/api/staff/users', requireStaffAuth, (_req, res) => {
+    return res.json({
+      success: true,
+      users: staffAuthState.users.map(sanitizeStaffForClient),
+    });
+  });
+
+  app.post('/api/staff/users', requireStaffAuth, (req, res) => {
+    const actor = (req as any).staffUser;
+    if (!actor || !['SUPER ADMIN', 'ADMIN'].includes(actor.role)) {
+      return res.status(403).json({ success: false, error: 'Only administrators can create staff accounts.' });
+    }
+    const { full_name, email, phone, designation, role, crm_role, crm_permissions, password, is_active } = req.body || {};
+    const cleanEmail = String(email || '').toLowerCase().trim();
+    if (!full_name || !isValidSingleEmail(cleanEmail)) {
+      return res.status(400).json({ success: false, error: 'Full name and valid work email are required.' });
+    }
+    if (staffAuthState.users.some((u) => u.email.toLowerCase() === cleanEmail)) {
+      return res.status(409).json({ success: false, error: 'A user with this email already exists.' });
+    }
+    const cleanPass = String(password || '').trim();
+    if (cleanPass.length < 6) {
+      return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+    }
+    const validRoles = ['SUPER ADMIN', 'ADMIN', 'FRONT DESK', 'HOUSEKEEPING', 'ACCOUNTS'];
+    const targetRole = validRoles.includes(role) ? role : 'FRONT DESK';
+    const created: StoredStaffRecord = {
+      id: `staff-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      hotel_id: 'ca8ca4c4-d493-490f-8d30-774e8fca42b6',
+      full_name: String(full_name).trim(),
+      email: cleanEmail,
+      phone: phone ? String(phone).trim() : undefined,
+      designation: designation ? String(designation).trim() : undefined,
+      role: targetRole,
+      crm_role: ['ADMIN', 'MANAGER', 'AGENT'].includes(crm_role) ? crm_role : undefined,
+      crm_permissions: crm_permissions && typeof crm_permissions === 'object' ? crm_permissions : undefined,
+      is_active: is_active !== false,
+      created_at: new Date().toISOString(),
+      passwordHash: hashSecretScrypt(cleanPass),
+    };
+    staffAuthState.users.push(created);
+    saveStaffAuthState();
+    return res.status(201).json({ success: true, user: sanitizeStaffForClient(created) });
+  });
+
+  app.patch('/api/staff/users/:id', requireStaffAuth, (req, res) => {
+    const actor = (req as any).staffUser;
+    if (!actor || !['SUPER ADMIN', 'ADMIN'].includes(actor.role)) {
+      return res.status(403).json({ success: false, error: 'Only administrators can update staff accounts.' });
+    }
+    const idx = staffAuthState.users.findIndex((u) => u.id === req.params.id);
+    if (idx === -1) {
+      return res.status(404).json({ success: false, error: 'Staff member not found.' });
+    }
+    const target = staffAuthState.users[idx];
+    const { full_name, phone, designation, role, crm_role, crm_permissions, is_active, password } = req.body || {};
+    if (full_name) target.full_name = String(full_name).trim();
+    if (phone !== undefined) target.phone = String(phone).trim() || undefined;
+    if (designation !== undefined) target.designation = String(designation).trim() || undefined;
+    if (role && ['SUPER ADMIN', 'ADMIN', 'FRONT DESK', 'HOUSEKEEPING', 'ACCOUNTS'].includes(role)) {
+      target.role = role;
+    }
+    if (crm_role && ['ADMIN', 'MANAGER', 'AGENT'].includes(crm_role)) {
+      target.crm_role = crm_role;
+    }
+    if (crm_permissions && typeof crm_permissions === 'object') {
+      target.crm_permissions = crm_permissions;
+    }
+    if (typeof is_active === 'boolean' && target.email.toLowerCase() !== 'sunmoonsuites@gmail.com') {
+      target.is_active = is_active;
+    }
+    if (password && String(password).trim()) {
+      const cleanPass = String(password).trim();
+      if (cleanPass.length < 6) {
+        return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+      }
+      target.passwordHash = hashSecretScrypt(cleanPass);
+    }
+    saveStaffAuthState();
+    return res.json({ success: true, user: sanitizeStaffForClient(target) });
+  });
+
+  app.delete('/api/staff/users/:id', requireStaffAuth, (req, res) => {
+    const actor = (req as any).staffUser;
+    if (!actor || !['SUPER ADMIN', 'ADMIN'].includes(actor.role)) {
+      return res.status(403).json({ success: false, error: 'Only administrators can remove staff accounts.' });
+    }
+    const target = staffAuthState.users.find((u) => u.id === req.params.id);
+    if (!target) {
+      return res.status(404).json({ success: false, error: 'Staff member not found.' });
+    }
+    if (target.email.toLowerCase() === 'sunmoonsuites@gmail.com') {
+      return res.status(403).json({ success: false, error: 'Cannot delete the primary Super Admin account.' });
+    }
+    staffAuthState.users = staffAuthState.users.filter((u) => u.id !== req.params.id);
+    saveStaffAuthState();
+    return res.json({ success: true });
+  });
+
+  // Footfall Tracker PIN Authentication Routes
+  app.get('/api/tracker/status', (_req, res) => {
+    const configured = Boolean(process.env.TRACKER_PIN?.trim() || staffAuthState.trackerPinHash);
+    return res.json({ configured });
+  });
+
+  app.post('/api/tracker/claim-pin', (req, res) => {
+    const configured = Boolean(process.env.TRACKER_PIN?.trim() || staffAuthState.trackerPinHash);
+    if (configured) {
+      return res.status(403).json({ success: false, error: 'Tracker PIN is already configured.' });
+    }
+    const pin = String(req.body?.pin || '').trim();
+    if (pin.length < 4) {
+      return res.status(400).json({ success: false, error: 'Tracker PIN must be at least 4 characters.' });
+    }
+    staffAuthState.trackerPinHash = hashSecretScrypt(pin);
+    saveStaffAuthState();
+    const token = signSessionToken({ scope: 'tracker' });
+    return res.json({ success: true, token });
+  });
+
+  app.post('/api/tracker/verify', (req, res) => {
+    const pin = String(req.body?.pin || '').trim();
+    if (!pin) {
+      return res.status(400).json({ success: false, error: 'Access PIN is required.' });
+    }
+    const envPin = process.env.TRACKER_PIN?.trim();
+    const validEnv = Boolean(envPin && timingSafeCompare(pin, envPin));
+    const validHash = Boolean(
+      staffAuthState.trackerPinHash && verifySecretScrypt(pin, staffAuthState.trackerPinHash)
+    );
+    if (!validEnv && !validHash) {
+      return res.status(401).json({ success: false, error: 'Incorrect PIN. Please try again.' });
+    }
+    const token = signSessionToken({ scope: 'tracker' });
+    return res.json({ success: true, token });
+  });
+
+  // Integration Secrets Endpoints (Public safe ID vs Protected admin secrets backed by Supabase Vault)
+  app.get('/api/payments/public-config', async (_req, res) => {
+    await ensureSecretsHydrated().catch(() => {});
+    const keyId = (integrationSecrets.razorpayKeyId || process.env.RAZORPAY_KEY_ID || '').trim();
+    const hasSecret = Boolean(integrationSecrets.razorpayKeySecret || process.env.RAZORPAY_KEY_SECRET);
+    return res.json({
+      razorpayEnabled: Boolean(keyId && hasSecret),
+      razorpayKeyId: keyId,
+    });
+  });
+
+  app.get('/api/admin/integration-secrets', requireStaffAuth, async (_req, res) => {
+    await ensureSecretsHydrated().catch(() => {});
+    return res.json({
+      success: true,
+      dbVaultReady,
+      hasRazorpayKeyId: Boolean(integrationSecrets.razorpayKeyId),
+      razorpayKeyId: integrationSecrets.razorpayKeyId,
+      hasRazorpaySecret: Boolean(integrationSecrets.razorpayKeySecret),
+      hasYanoljaApiKey: Boolean(integrationSecrets.yanoljaApiKey),
+      senderEmail: integrationSecrets.gmailUser || 'sunmoonsuites@gmail.com',
+      senderName: integrationSecrets.senderName || 'Sun Moon Suites',
+      hasGmailAppPassword: Boolean(integrationSecrets.gmailAppPassword),
+      hasBrevoApiKey: Boolean(integrationSecrets.brevoApiKey),
+      hasResendApiKey: Boolean(integrationSecrets.resendApiKey),
+      crmWorkerUrl: integrationSecrets.crmWorkerUrl || '',
+      hasCrmWorkerSecret: Boolean(integrationSecrets.crmWorkerSecret),
+    });
+  });
+
+  app.post('/api/admin/integration-secrets', requireStaffAuth, async (req, res) => {
+    const actor = (req as any).staffUser;
+    if (!actor || !['SUPER ADMIN', 'ADMIN'].includes(actor.role)) {
+      return res.status(403).json({ success: false, error: 'Only administrators can update integration secrets.' });
+    }
+    await ensureSecretsHydrated().catch(() => {});
+    const body = req.body || {};
+    if (typeof body.razorpayKeyId === 'string' && body.razorpayKeyId.trim()) {
+      integrationSecrets.razorpayKeyId = body.razorpayKeyId.trim();
+    }
+    if (typeof body.razorpayKeySecret === 'string' && body.razorpayKeySecret.trim()) {
+      integrationSecrets.razorpayKeySecret = body.razorpayKeySecret.trim();
+    }
+    if (typeof body.yanoljaApiKey === 'string' && body.yanoljaApiKey.trim()) {
+      integrationSecrets.yanoljaApiKey = body.yanoljaApiKey.trim();
+    }
+    if (typeof body.senderEmail === 'string' && body.senderEmail.trim()) {
+      integrationSecrets.gmailUser = body.senderEmail.trim();
+    }
+    if (typeof body.senderName === 'string' && body.senderName.trim()) {
+      integrationSecrets.senderName = body.senderName.trim();
+    }
+    if (typeof body.gmailAppPassword === 'string' && body.gmailAppPassword.trim()) {
+      integrationSecrets.gmailAppPassword = body.gmailAppPassword.trim().replace(/\s+/g, '');
+    }
+    if (typeof body.brevoApiKey === 'string' && body.brevoApiKey.trim()) {
+      integrationSecrets.brevoApiKey = body.brevoApiKey.trim();
+    }
+    if (typeof body.resendApiKey === 'string' && body.resendApiKey.trim()) {
+      integrationSecrets.resendApiKey = body.resendApiKey.trim();
+    }
+    if (typeof body.crmWorkerUrl === 'string') {
+      integrationSecrets.crmWorkerUrl = body.crmWorkerUrl.trim();
+    }
+    if (typeof body.crmWorkerSecret === 'string' && body.crmWorkerSecret.trim()) {
+      integrationSecrets.crmWorkerSecret = body.crmWorkerSecret.trim();
+    }
+
+    const persistStatus = await persistIntegrationSecrets();
+    return res.json({
+      success: true,
+      persistedToDatabase: persistStatus.persistedToDatabase,
+      persistedLocally: persistStatus.persistedLocally,
+    });
+  });
+
+  app.post('/api/admin/hotel-config', requireStaffAuth, async (req, res) => {
+    const actor = (req as any).staffUser;
+    if (!actor || !['SUPER ADMIN', 'ADMIN'].includes(actor.role)) {
+      return res.status(403).json({ success: false, error: 'Only administrators can update hotel settings.' });
+    }
+    const { hotelId, hotelUpdates, settingsPayload } = req.body || {};
+    if (!hotelId || !hotelUpdates || typeof hotelUpdates !== 'object') {
+      return res.status(400).json({ success: false, error: 'Invalid hotel configuration payload.' });
+    }
+    const { url: sbUrl, serviceKey } = getServerSupabaseConfig();
+    if (!sbUrl || !serviceKey) {
+      return res.status(503).json({ success: false, error: 'Server database service key not configured.' });
+    }
+    try {
+      const hResp = await fetch(`${sbUrl}/rest/v1/hotels?id=eq.${encodeURIComponent(String(hotelId))}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify(hotelUpdates),
+      });
+      if (!hResp.ok) {
+        const errText = await hResp.text().catch(() => '');
+        return res.status(hResp.status).json({ success: false, error: errText || 'Failed to update hotel config.' });
+      }
+      if (settingsPayload && typeof settingsPayload === 'object') {
+        await fetch(`${sbUrl}/rest/v1/hotel_settings?on_conflict=hotel_id`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify(settingsPayload),
+        }).catch(() => {});
+      }
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to persist hotel configuration.' });
+    }
+  });
+
+  // Helper to resolve Razorpay credentials exclusively from server environment / encrypted DB vault
   function resolveRazorpayCredentials(body?: any): { keyId: string; keySecret: string } {
     const keyId = (
-      body?.keyId?.trim() ||
+      integrationSecrets.razorpayKeyId ||
       process.env.RAZORPAY_KEY_ID ||
-      'rzp_live_Tlj1KsZi0mp8sh'
+      body?.keyId?.trim() ||
+      ''
     ).trim();
     const keySecret = (
-      body?.keySecret?.trim() ||
+      integrationSecrets.razorpayKeySecret ||
       process.env.RAZORPAY_KEY_SECRET ||
-      '2OdW9k8DedsssAHUnoqGfgbd'
+      ''
     ).trim();
     return { keyId, keySecret };
   }
 
   // 3a. Razorpay Order Creation with Automatic Capture flag (payment_capture: 1)
-  // Ensures Razorpay automatically captures payments immediately upon successful transaction
   app.post('/api/payments/create-order', async (req, res) => {
     try {
+      await ensureSecretsHydrated().catch(() => {});
       const { amount, currency, receipt, notes } = req.body || {};
       const { keyId, keySecret } = resolveRazorpayCredentials(req.body);
 
       if (!keyId || !keySecret) {
-        return res.status(400).json({
+        return res.status(503).json({
           success: false,
-          error: 'Razorpay Key ID and Key Secret are required to create an order.',
+          error: 'Razorpay Key ID and Key Secret must be configured on the server before accepting online payments.',
         });
       }
 
@@ -110,7 +1246,7 @@ async function startServer() {
           amount: amountInPaise,
           currency: currency || 'INR',
           receipt: receipt || `rcpt_${Date.now()}`,
-          payment_capture: 1, // CRITICAL: Tells Razorpay to automatically capture the payment!
+          payment_capture: 1,
           notes: notes || {},
         }),
       });
@@ -137,101 +1273,132 @@ async function startServer() {
     }
   });
 
-  // 3b. Verify Payment & Failsafe Auto-Capture on Razorpay API
-  // If payment is in authorized state, calls Razorpay capture API immediately
+  // 3b. Strict Verify Payment & Auto-Capture on Razorpay API
   app.post('/api/payments/verify-and-capture', async (req, res) => {
     try {
+      await ensureSecretsHydrated().catch(() => {});
       const { razorpay_order_id, razorpay_payment_id, razorpay_signature, amount } = req.body || {};
       const { keyId, keySecret } = resolveRazorpayCredentials(req.body);
 
-      if (!razorpay_payment_id) {
-        return res.status(400).json({
+      if (!keyId || !keySecret) {
+        return res.status(503).json({
           success: false,
-          error: 'Missing razorpay_payment_id.',
+          verified: false,
+          error: 'Razorpay credentials are not configured on the server.',
         });
       }
 
-      let isSignatureValid = true;
-      if (razorpay_order_id && razorpay_signature && keySecret) {
-        const generatedSignature = crypto
-          .createHmac('sha256', keySecret)
-          .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-          .digest('hex');
-        isSignatureValid = generatedSignature.toLowerCase() === razorpay_signature.toLowerCase();
-        if (!isSignatureValid) {
-          return res.status(400).json({
-            success: false,
-            verified: false,
-            error: 'Invalid payment signature. Verification failed.',
-          });
-        }
+      if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+        return res.status(400).json({
+          success: false,
+          verified: false,
+          error: 'Missing required payment verification parameters (order ID, payment ID, and signature).',
+        });
       }
 
-      // Check payment status on Razorpay API and force capture if needed
-      let captured = true;
-      let paymentStatus = 'captured';
+      const generatedSignature = crypto
+        .createHmac('sha256', keySecret)
+        .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+        .digest('hex');
 
-      if (keyId && keySecret) {
-        try {
-          const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
-          const statusRes = await fetch(`https://api.razorpay.com/v1/payments/${razorpay_payment_id}`, {
-            headers: { Authorization: `Basic ${auth}` },
-          });
+      if (!timingSafeCompare(generatedSignature.toLowerCase(), String(razorpay_signature).toLowerCase())) {
+        return res.status(400).json({
+          success: false,
+          verified: false,
+          error: 'Invalid payment signature. Verification failed.',
+        });
+      }
 
-          if (statusRes.ok) {
-            const paymentInfo = await statusRes.json();
-            paymentStatus = paymentInfo.status;
-            captured = Boolean(paymentInfo.captured);
+      const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+      const statusRes = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(String(razorpay_payment_id))}`,
+        { headers: { Authorization: `Basic ${auth}` } }
+      );
 
-            // If payment is in authorized state, capture it immediately!
-            if (paymentInfo.status === 'authorized') {
-              const amountInPaise = amount ? Math.round(Number(amount)) : paymentInfo.amount;
-              const captureRes = await fetch(`https://api.razorpay.com/v1/payments/${razorpay_payment_id}/capture`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Basic ${auth}`,
-                },
-                body: JSON.stringify({
-                  amount: amountInPaise,
-                  currency: paymentInfo.currency || 'INR',
-                }),
-              });
+      if (!statusRes.ok) {
+        return res.status(502).json({
+          success: false,
+          verified: false,
+          captured: false,
+          error: 'Unable to confirm payment status with Razorpay API.',
+        });
+      }
 
-              if (captureRes.ok) {
-                const capData = await captureRes.json();
-                captured = Boolean(capData.captured);
-                paymentStatus = capData.status;
-              }
-            }
+      const paymentInfo: any = await statusRes.json();
+      let paymentStatus = String(paymentInfo.status || '');
+      let captured = Boolean(paymentInfo.captured);
+      const paidPaise = Number(paymentInfo.amount || 0);
+
+      if (paymentStatus === 'authorized') {
+        const captureAmount = amount ? Math.round(Number(amount)) : paidPaise;
+        const captureRes = await fetch(
+          `https://api.razorpay.com/v1/payments/${encodeURIComponent(String(razorpay_payment_id))}/capture`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Basic ${auth}`,
+            },
+            body: JSON.stringify({
+              amount: captureAmount,
+              currency: paymentInfo.currency || 'INR',
+            }),
           }
-        } catch (apiErr) {
-          console.warn('Razorpay API capture check warning:', apiErr);
+        );
+
+        if (captureRes.ok) {
+          const capData: any = await captureRes.json();
+          captured = Boolean(capData.captured);
+          paymentStatus = String(capData.status || paymentStatus);
         }
       }
+
+      const expectedPaise = amount ? Math.round(Number(amount)) : 0;
+      if (!captured || (expectedPaise > 0 && paidPaise < expectedPaise)) {
+        return res.status(400).json({
+          success: false,
+          verified: true,
+          captured,
+          status: paymentStatus,
+          error: 'Payment has not been captured or amount is below the expected order total.',
+        });
+      }
+
+      const paymentProofToken = signSessionToken(
+        {
+          scope: 'payment_proof',
+          paymentId: razorpay_payment_id,
+          orderId: razorpay_order_id,
+          amountPaise: paidPaise,
+        },
+        15 * 60 * 1000
+      );
 
       return res.json({
         success: true,
-        verified: isSignatureValid,
+        verified: true,
         paymentId: razorpay_payment_id,
-        captured,
+        captured: true,
         status: paymentStatus,
+        paymentProofToken,
       });
     } catch (err: any) {
       return res.status(500).json({
         success: false,
+        verified: false,
         error: err?.message || 'Error processing payment capture',
       });
     }
   });
 
   // 3c. Secure Server-Side Payment Verification (Razorpay HMAC-SHA256)
-  app.post('/api/payments/verify', (req, res) => {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+  app.post('/api/payments/verify', async (req, res) => {
+    await ensureSecretsHydrated().catch(() => {});
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
     const { keySecret } = resolveRazorpayCredentials(req.body);
 
     if (!keySecret) {
-      return res.status(400).json({
+      return res.status(503).json({
         verified: false,
         error: 'Online payment configuration required on server (RAZORPAY_KEY_SECRET missing).',
       });
@@ -250,52 +1417,60 @@ async function startServer() {
         .update(`${razorpay_order_id}|${razorpay_payment_id}`)
         .digest('hex');
 
-      const isMatch = generatedSignature.toLowerCase() === razorpay_signature.toLowerCase();
+      const isMatch = timingSafeCompare(
+        generatedSignature.toLowerCase(),
+        String(razorpay_signature).toLowerCase()
+      );
 
       if (isMatch) {
         return res.json({ verified: true, paymentId: razorpay_payment_id });
-      } else {
-        return res.status(400).json({ verified: false, error: 'Invalid payment signature. Verification failed.' });
       }
+      return res.status(400).json({ verified: false, error: 'Invalid payment signature. Verification failed.' });
     } catch (err: any) {
       return res.status(500).json({ verified: false, error: err.message || 'Signature verification failed' });
     }
   });
 
-  // 3a. Email Verification Service via Gmail SMTP (Nodemailer)
-  // Generates 6-digit OTP codes and sends them directly to guests via Gmail before booking confirmation
+  // 3a. Email Verification Service (Single-Use Cryptographic OTP + Replay/Brute-Force Guard)
   interface OtpRecord {
     code: string;
     expiresAt: number;
     attempts: number;
     guestName?: string;
+    jti: string;
   }
   const otpCache = new Map<string, OtpRecord>();
-  const OTP_SECRET = process.env.OTP_SIGNING_SECRET || 'smsn_otp_secure_key_2026_sunmoonsuites_hotel_salt';
+  const spentOtpNonces = new Set<string>();
+  const failedOtpTokenAttempts = new Map<string, number>();
 
-  function signOtpTokenNode(email: string, code: string, expiresAt: number): string {
+  function signOtpTokenNode(email: string, code: string, expiresAt: number, jti: string): string {
     const cleanEmail = email.toLowerCase().trim();
     const cleanCode = code.trim().replace(/\s+/g, '');
     const sig = crypto
       .createHmac('sha256', OTP_SECRET)
-      .update(`${cleanEmail}:${cleanCode}:${expiresAt}`)
+      .update(`${cleanEmail}:${cleanCode}:${expiresAt}:${jti}`)
       .digest('hex');
     return Buffer.from(
       JSON.stringify({
         e: cleanEmail,
         exp: expiresAt,
+        jti,
         sig,
       })
     ).toString('base64');
   }
 
-  function verifyOtpTokenNode(email: string, code: string, token: string): { valid: boolean; error?: string } {
+  function verifyOtpTokenNode(email: string, code: string, token: string): { valid: boolean; jti?: string; error?: string } {
     try {
       const raw = Buffer.from(token, 'base64').toString('utf-8');
       const parsed = JSON.parse(raw);
       const cleanEmail = email.toLowerCase().trim();
       const cleanCode = code.trim().replace(/\s+/g, '');
+      const jti = String(parsed.jti || '');
 
+      if (!jti || spentOtpNonces.has(jti)) {
+        return { valid: false, error: 'This verification code has already been used. Please request a new code.' };
+      }
       if (parsed.e !== cleanEmail) {
         return { valid: false, error: 'Token email mismatch.' };
       }
@@ -303,64 +1478,87 @@ async function startServer() {
         return { valid: false, error: 'Verification code has expired. Please request a new code.' };
       }
 
+      const priorFailures = failedOtpTokenAttempts.get(jti) || 0;
+      if (priorFailures >= 5) {
+        return { valid: false, error: 'Too many incorrect attempts. Please request a new code.' };
+      }
+
       const expectedSig = crypto
         .createHmac('sha256', OTP_SECRET)
-        .update(`${cleanEmail}:${cleanCode}:${parsed.exp}`)
+        .update(`${cleanEmail}:${cleanCode}:${parsed.exp}:${jti}`)
         .digest('hex');
 
-      if (parsed.sig === expectedSig) {
-        return { valid: true };
+      if (timingSafeCompare(String(parsed.sig || ''), expectedSig)) {
+        spentOtpNonces.add(jti);
+        failedOtpTokenAttempts.delete(jti);
+        if (spentOtpNonces.size > 10000) {
+          const first = spentOtpNonces.values().next().value;
+          if (first) spentOtpNonces.delete(first);
+        }
+        return { valid: true, jti };
       }
+
+      failedOtpTokenAttempts.set(jti, priorFailures + 1);
       return { valid: false, error: 'Incorrect verification code. Please try again.' };
     } catch {
       return { valid: false, error: 'Invalid verification token.' };
     }
   }
 
-  // Send Verification OTP to Guest Email
+  // Send Verification OTP to Guest Email (never returns OTP in response)
   app.post('/api/auth/send-verification-otp', async (req, res) => {
     try {
+      await ensureSecretsHydrated().catch(() => {});
       const { email, guestName, emailConfig } = req.body || {};
-      if (!email || typeof email !== 'string' || !email.includes('@')) {
+      if (!isValidSingleEmail(email)) {
         return res.status(400).json({ success: false, error: 'Valid email address is required.' });
       }
 
-      const cleanEmail = email.toLowerCase().trim();
-      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      const cleanEmail = String(email).toLowerCase().trim();
+      const otpCode = crypto.randomInt(100000, 1000000).toString();
       const expiresAt = Date.now() + 10 * 60 * 1000;
-      const otpToken = signOtpTokenNode(cleanEmail, otpCode, expiresAt);
+      const jti = crypto.randomBytes(12).toString('hex');
+      const otpToken = signOtpTokenNode(cleanEmail, otpCode, expiresAt, jti);
 
-      // Store in memory cache (valid for 10 minutes)
       otpCache.set(cleanEmail, {
         code: otpCode,
         expiresAt,
         attempts: 0,
-        guestName: guestName ? String(guestName).trim() : 'Guest',
+        guestName: guestName ? stripHeaderInjection(guestName, 80) : 'Guest',
+        jti,
       });
 
-      // Determine Delivery Credentials
-      const senderEmail =
-        (emailConfig?.sender_email || process.env.GMAIL_USER || 'sunmoonsuites@gmail.com').trim();
-      const rawPassword =
-        (emailConfig?.gmail_app_password || process.env.GMAIL_APP_PASSWORD || '').trim();
-      const cleanPassword = rawPassword.replace(/\s+/g, '');
-      const senderName =
-        (emailConfig?.sender_name || 'Sun Moon Suites').trim();
-      const brevoKey =
-        (emailConfig?.brevo_api_key || process.env.BREVO_API_KEY || '').trim();
-      const resendKey =
-        (emailConfig?.resend_api_key || process.env.RESEND_API_KEY || '').trim();
+      const rawSender =
+        emailConfig?.sender_email || integrationSecrets.gmailUser || process.env.GMAIL_USER || 'sunmoonsuites@gmail.com';
+      const senderEmail = isValidSingleEmail(rawSender) ? String(rawSender).trim() : 'sunmoonsuites@gmail.com';
+      const cleanPassword = (
+        integrationSecrets.gmailAppPassword ||
+        process.env.GMAIL_APP_PASSWORD ||
+        ''
+      )
+        .trim()
+        .replace(/\s+/g, '');
+      const senderName = stripHeaderInjection(
+        emailConfig?.sender_name || integrationSecrets.senderName || 'Sun Moon Suites',
+        80
+      ) || 'Sun Moon Suites';
+      const brevoKey = (integrationSecrets.brevoApiKey || process.env.BREVO_API_KEY || '').trim();
+      const resendKey = (integrationSecrets.resendApiKey || process.env.RESEND_API_KEY || '').trim();
+
+      const safeSenderNameHtml = escapeHtml(senderName);
+      const safeGuestNameHtml = escapeHtml(guestName ? String(guestName).trim().slice(0, 80) : 'Guest');
+      const subjectLine = stripHeaderInjection(`${otpCode} is your ${senderName} Booking Verification Code`, 140);
 
       const mailHtml = `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 580px; margin: 0 auto; background: #ffffff; border: 1px solid #e7e5e4; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);">
           <div style="background: #78350f; padding: 26px 20px; text-align: center; color: #ffffff;">
-            <h1 style="margin: 0; font-size: 22px; font-family: Georgia, serif; font-weight: 700; letter-spacing: 0.5px;">${senderName}</h1>
+            <h1 style="margin: 0; font-size: 22px; font-family: Georgia, serif; font-weight: 700; letter-spacing: 0.5px;">${safeSenderNameHtml}</h1>
             <p style="margin: 6px 0 0 0; font-size: 13px; opacity: 0.9; color: #fef3c7;">Sector 117, Noida &bull; Guest Booking Verification</p>
           </div>
           <div style="padding: 28px 24px; color: #292524;">
-            <p style="font-size: 15px; margin: 0 0 16px 0;">Dear <strong>${guestName || 'Guest'}</strong>,</p>
+            <p style="font-size: 15px; margin: 0 0 16px 0;">Dear <strong>${safeGuestNameHtml}</strong>,</p>
             <p style="font-size: 14px; line-height: 1.6; margin: 0 0 20px 0; color: #44403c;">
-              Thank you for choosing <strong>${senderName}</strong> for your stay. To ensure the security of your reservation, please verify your email address using the one-time verification code below:
+              Thank you for choosing <strong>${safeSenderNameHtml}</strong> for your stay. To ensure the security of your reservation, please verify your email address using the one-time verification code below:
             </p>
             <div style="background: #fef3c7; border: 2px dashed #d97706; border-radius: 10px; padding: 20px; text-align: center; margin: 24px 0;">
               <span style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 1.5px; color: #92400e; display: block; margin-bottom: 6px;">Your 6-Digit Verification Code</span>
@@ -375,7 +1573,7 @@ async function startServer() {
             </div>
           </div>
           <div style="background: #f5f5f4; padding: 14px 24px; text-align: center; font-size: 11px; color: #a8a29e; border-top: 1px solid #e7e5e4;">
-            &copy; ${new Date().getFullYear()} ${senderName}. Direct Official Booking Engine.
+            &copy; ${new Date().getFullYear()} ${safeSenderNameHtml}. Direct Official Booking Engine.
           </div>
         </div>
       `;
@@ -393,12 +1591,11 @@ async function startServer() {
             body: JSON.stringify({
               sender: { name: senderName, email: senderEmail },
               to: [{ email: cleanEmail }],
-              subject: `${otpCode} is your ${senderName} Booking Verification Code`,
+              subject: subjectLine,
               htmlContent: mailHtml,
             }),
           });
           if (brevoResp.ok) {
-            console.log(`[OTP] Successfully dispatched OTP via Brevo API to ${cleanEmail}`);
             return res.json({
               success: true,
               emailSent: true,
@@ -423,12 +1620,11 @@ async function startServer() {
             body: JSON.stringify({
               from: `${senderName} <${senderEmail.includes('@') ? senderEmail : 'onboarding@resend.dev'}>`,
               to: [cleanEmail],
-              subject: `${otpCode} is your ${senderName} Booking Verification Code`,
+              subject: subjectLine,
               html: mailHtml,
             }),
           });
           if (resendResp.ok) {
-            console.log(`[OTP] Successfully dispatched OTP via Resend API to ${cleanEmail}`);
             return res.json({
               success: true,
               emailSent: true,
@@ -443,19 +1639,14 @@ async function startServer() {
 
       // 3. Try Gmail SMTP if password is configured
       if (!cleanPassword) {
-        // When Google App Password has not been configured yet in Settings, provide clear feedback
-        console.log(`[OTP] Generated verification OTP ${otpCode} for ${cleanEmail} (Gmail App Password pending setup)`);
-        return res.json({
-          success: true,
+        return res.status(503).json({
+          success: false,
           emailSent: false,
-          token: otpToken,
-          warning: 'Gmail App Password is not configured yet in Staff Portal > Settings > Email Verification.',
-          devCode: otpCode,
-          message: 'Verification code generated for instant confirmation.',
+          error:
+            'Email verification service is not configured yet on the server. Please continue with Google Sign-In or contact the front desk.',
         });
       }
 
-      // Configure Gmail transporter with connection timeouts
       const transporter = nodemailer.createTransport({
         service: 'gmail',
         auth: {
@@ -469,14 +1660,13 @@ async function startServer() {
 
       try {
         await transporter.sendMail({
-          from: `"${senderName}" <${senderEmail}>`,
+          from: `"${senderName.replace(/"/g, '')}" <${senderEmail}>`,
           to: cleanEmail,
-          subject: `${otpCode} is your ${senderName} Booking Verification Code`,
+          subject: subjectLine,
           text: `Your ${senderName} verification code is: ${otpCode}. It is valid for 10 minutes.`,
           html: mailHtml,
         });
 
-        console.log(`[OTP] Successfully delivered email with OTP ${otpCode} to ${cleanEmail}`);
         return res.json({
           success: true,
           emailSent: true,
@@ -485,58 +1675,33 @@ async function startServer() {
         });
       } catch (sendErr: any) {
         console.warn('[OTP] Nodemailer sendMail error:', sendErr?.message || sendErr);
-        const errMsg = sendErr?.message || 'SMTP Authentication failure';
-        const isAuthError = errMsg.includes('535') || errMsg.includes('Username and Password not accepted');
-        return res.json({
-          success: true,
+        return res.status(502).json({
+          success: false,
           emailSent: false,
-          token: otpToken,
-          devCode: otpCode,
-          message: 'Instant Verification Code active.',
-          warning: isAuthError
-            ? 'Gmail SMTP authentication failed (Google App Password not accepted or 2-Step Verification required). You can verify immediately using the instant code below.'
-            : `Gmail dispatch issue (${errMsg}). You can verify immediately using the instant code below.`,
+          error: 'Unable to dispatch verification email right now. Please try Google Sign-In or try again shortly.',
         });
       }
     } catch (err: any) {
       console.error('[OTP] Top-level handler error:', err);
-      // Fallback code so guest is never blocked
-      const fallbackCode = Math.floor(100000 + Math.random() * 900000).toString();
-      const expiresAt = Date.now() + 10 * 60 * 1000;
-      const cleanEmail = req.body?.email ? String(req.body.email).toLowerCase().trim() : '';
-      const fallbackToken = cleanEmail ? signOtpTokenNode(cleanEmail, fallbackCode, expiresAt) : '';
-
-      if (cleanEmail) {
-        otpCache.set(cleanEmail, {
-          code: fallbackCode,
-          expiresAt,
-          attempts: 0,
-          guestName: req.body?.guestName ? String(req.body.guestName).trim() : 'Guest',
-        });
-      }
-      return res.json({
-        success: true,
+      return res.status(500).json({
+        success: false,
         emailSent: false,
-        token: fallbackToken,
-        devCode: fallbackCode,
-        message: 'Instant Verification Code generated.',
-        warning: 'Instant Verification Code active. Enter code below or click Auto-Fill.',
+        error: 'Unable to dispatch verification email right now.',
       });
     }
   });
 
-  // Verify OTP
+  // Verify OTP (Single-use)
   app.post('/api/auth/verify-otp', (req, res) => {
     try {
       const { email, code, token } = req.body || {};
-      if (!email || !code) {
+      if (!isValidSingleEmail(email) || !code) {
         return res.status(400).json({ verified: false, error: 'Email and verification code are required.' });
       }
 
       const cleanEmail = String(email).toLowerCase().trim();
       const cleanCode = String(code).trim().replace(/\s+/g, '');
 
-      // 1. Verify via cryptographic stateless HMAC token if present
       if (token && typeof token === 'string') {
         const tokenCheck = verifyOtpTokenNode(cleanEmail, cleanCode, token);
         if (tokenCheck.valid) {
@@ -553,12 +1718,19 @@ async function startServer() {
         }
       }
 
-      // 2. Fallback to in-memory cache verification
       const record = otpCache.get(cleanEmail);
       if (!record) {
         return res.status(400).json({
           verified: false,
           error: 'No active verification code found for this email. Please request a new code.',
+        });
+      }
+
+      if (spentOtpNonces.has(record.jti)) {
+        otpCache.delete(cleanEmail);
+        return res.status(400).json({
+          verified: false,
+          error: 'This verification code has already been used. Please request a new code.',
         });
       }
 
@@ -578,7 +1750,7 @@ async function startServer() {
         });
       }
 
-      if (record.code !== cleanCode) {
+      if (!timingSafeCompare(record.code, cleanCode)) {
         record.attempts += 1;
         const remaining = 5 - record.attempts;
         return res.status(400).json({
@@ -587,7 +1759,7 @@ async function startServer() {
         });
       }
 
-      // Successful verification
+      spentOtpNonces.add(record.jti);
       otpCache.delete(cleanEmail);
       return res.json({
         verified: true,
@@ -598,28 +1770,37 @@ async function startServer() {
     }
   });
 
-  // Test Gmail / Email Configuration endpoint
-  app.post('/api/auth/test-email-config', async (req, res) => {
+  // Test Gmail / Email Configuration endpoint (Protected Admin Route)
+  app.post('/api/auth/test-email-config', requireStaffAuth, async (req, res) => {
     try {
+      await ensureSecretsHydrated().catch(() => {});
       const { senderEmail, gmailAppPassword, testRecipientEmail, senderName, brevoApiKey, resendApiKey } = req.body || {};
-      const cleanSender = (senderEmail || 'sunmoonsuites@gmail.com').trim();
-      const cleanPass = String(gmailAppPassword || '').trim().replace(/\s+/g, '');
-      const cleanRecipient = (testRecipientEmail || cleanSender).trim();
-      const cleanName = (senderName || 'Sun Moon Suites').trim();
-      const cleanBrevo = String(brevoApiKey || process.env.BREVO_API_KEY || '').trim();
-      const cleanResend = String(resendApiKey || process.env.RESEND_API_KEY || '').trim();
+      const cleanSender = String(senderEmail || integrationSecrets.gmailUser || 'sunmoonsuites@gmail.com').trim();
+      const cleanPass = String(
+        gmailAppPassword || integrationSecrets.gmailAppPassword || process.env.GMAIL_APP_PASSWORD || ''
+      )
+        .trim()
+        .replace(/\s+/g, '');
+      const cleanRecipient = String(testRecipientEmail || cleanSender).trim();
+      const cleanName = stripHeaderInjection(senderName || integrationSecrets.senderName || 'Sun Moon Suites', 80) || 'Sun Moon Suites';
+      const cleanBrevo = String(brevoApiKey || integrationSecrets.brevoApiKey || process.env.BREVO_API_KEY || '').trim();
+      const cleanResend = String(resendApiKey || integrationSecrets.resendApiKey || process.env.RESEND_API_KEY || '').trim();
+
+      if (!isValidSingleEmail(cleanSender) || !isValidSingleEmail(cleanRecipient)) {
+        return res.status(400).json({ success: false, error: 'Valid sender and recipient emails are required.' });
+      }
 
       const testHtml = `
         <div style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #d1fae5; border-radius: 8px; background: #ecfdf5; color: #065f46;">
-          <h2 style="margin-top: 0; color: #047857;">✓ Email Configuration Test Successful!</h2>
-          <p>Your email provider credentials for <strong>${cleanSender}</strong> are verified and active.</p>
+          <h2 style="margin-top: 0; color: #047857;">&#10003; Email Configuration Test Successful!</h2>
+          <p>Your email provider credentials for <strong>${escapeHtml(cleanSender)}</strong> are verified and active.</p>
           <p>Guests booking rooms on Sun Moon Suites website will receive instantaneous 6-digit verification codes straight to their email inbox.</p>
           <hr style="border: 0; border-top: 1px solid #a7f3d0; margin: 15px 0;" />
-          <small style="color: #059669;">Sun Moon Suites Sector 117 Noida &bull; Test Message sent at ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</small>
+          <small style="color: #059669;">Sun Moon Suites Sector 117 Noida &bull; Test Message sent at ${escapeHtml(new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }))} IST</small>
         </div>
       `;
+      const subjectLine = stripHeaderInjection(`[TEST] ${cleanName} Email Integration Verified!`, 140);
 
-      // 1. Try Brevo API if key is supplied
       if (cleanBrevo) {
         const brevoResp = await fetch('https://api.brevo.com/v3/smtp/email', {
           method: 'POST',
@@ -631,7 +1812,7 @@ async function startServer() {
           body: JSON.stringify({
             sender: { name: cleanName, email: cleanSender },
             to: [{ email: cleanRecipient }],
-            subject: `[TEST] ${cleanName} Brevo Email Integration Verified!`,
+            subject: subjectLine,
             htmlContent: testHtml,
           }),
         });
@@ -648,7 +1829,6 @@ async function startServer() {
         });
       }
 
-      // 2. Try Resend API if key is supplied
       if (cleanResend) {
         const resendResp = await fetch('https://api.resend.com/emails', {
           method: 'POST',
@@ -659,7 +1839,7 @@ async function startServer() {
           body: JSON.stringify({
             from: `${cleanName} <${cleanSender.includes('@') ? cleanSender : 'onboarding@resend.dev'}>`,
             to: [cleanRecipient],
-            subject: `[TEST] ${cleanName} Resend Email Integration Verified!`,
+            subject: subjectLine,
             html: testHtml,
           }),
         });
@@ -676,7 +1856,6 @@ async function startServer() {
         });
       }
 
-      // 3. Try Gmail SMTP
       if (!cleanPass) {
         return res.status(400).json({
           success: false,
@@ -692,14 +1871,11 @@ async function startServer() {
         },
       });
 
-      // Verify connection
       await transporter.verify();
-
-      // Send actual test mail
       await transporter.sendMail({
-        from: `"${cleanName}" <${cleanSender}>`,
+        from: `"${cleanName.replace(/"/g, '')}" <${cleanSender}>`,
         to: cleanRecipient,
-        subject: `[TEST] ${cleanName} Gmail Integration Verified!`,
+        subject: subjectLine,
         text: `Congratulations! Your Google App Password for ${cleanSender} is active and ready to send booking verification OTPs.`,
         html: testHtml,
       });
@@ -773,52 +1949,77 @@ async function startServer() {
   // 3c. 1-Click Cloudflare Media Asset Mirroring & Zero-Egress Storage
   // Downloads images from Supabase Storage or external CDNs and stores them
   // permanently in public/assets/mirrored so Cloudflare serves them with 100% free unlimited bandwidth.
-  const MIRRORED_MEDIA_DIR = path.join(process.cwd(), 'public', 'assets', 'mirrored');
+  const MIRRORED_MEDIA_DIR = path.resolve(process.cwd(), 'public', 'assets', 'mirrored');
   if (!fs.existsSync(MIRRORED_MEDIA_DIR)) {
     fs.mkdirSync(MIRRORED_MEDIA_DIR, { recursive: true });
   }
 
-  app.post('/api/media/mirror-to-cloudflare', async (req, res) => {
+  app.post('/api/media/mirror-to-cloudflare', requireStaffAuth, async (req, res) => {
     try {
       const { imageUrl, customName, category } = req.body || {};
       if (!imageUrl || typeof imageUrl !== 'string') {
         return res.status(400).json({ error: 'Missing imageUrl' });
       }
 
-      // If already a local asset, return immediately
       if (imageUrl.startsWith('/assets/')) {
         return res.json({ success: true, localUrl: imageUrl, alreadyLocal: true });
       }
 
-      // Generate a clean safe filename
-      const safePrefix = (category || 'photo').toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 20);
-      const safeName = (customName || 'img').toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 30);
+      const safePrefix = (category || 'photo').toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 20) || 'photo';
+      const safeName = (customName || 'img').toLowerCase().replace(/[^a-z0-9]/g, '-').slice(0, 30) || 'img';
       const fileName = `${safePrefix}-${safeName}-${Date.now().toString(36)}.webp`;
-      const targetFilePath = path.join(MIRRORED_MEDIA_DIR, fileName);
+      const targetFilePath = path.resolve(MIRRORED_MEDIA_DIR, fileName);
 
+      if (!targetFilePath.startsWith(MIRRORED_MEDIA_DIR + path.sep)) {
+        return res.status(400).json({ error: 'Invalid target file path.' });
+      }
+
+      const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
       let buffer: Buffer;
 
       if (imageUrl.startsWith('data:image/')) {
-        // Base64 data URL
-        const base64Data = imageUrl.split(';base64,').pop();
-        if (!base64Data) throw new Error('Invalid base64 image data');
-        buffer = Buffer.from(base64Data, 'base64');
+        const mimeMatch = imageUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i);
+        if (!mimeMatch) {
+          return res.status(400).json({ error: 'Unsupported base64 image format.' });
+        }
+        buffer = Buffer.from(mimeMatch[2], 'base64');
       } else {
-        // Remote URL (from Supabase Storage or external CDN)
-        const fetchRes = await fetch(imageUrl);
-        if (!fetchRes.ok) throw new Error(`Failed to download image: HTTP ${fetchRes.status}`);
+        const urlCheck = await isSafePublicUrl(imageUrl);
+        if (!urlCheck.safe || !urlCheck.url) {
+          return res.status(400).json({ error: urlCheck.error || 'Unsafe image URL.' });
+        }
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 12000);
+        const fetchRes = await fetch(urlCheck.url.toString(), {
+          signal: controller.signal,
+          redirect: 'manual',
+        });
+        clearTimeout(timeout);
+        if (!fetchRes.ok) {
+          throw new Error(`Failed to download image: HTTP ${fetchRes.status}`);
+        }
+        const contentType = (fetchRes.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.startsWith('image/')) {
+          return res.status(400).json({ error: 'Remote URL did not return a valid image content-type.' });
+        }
         const arrayBuf = await fetchRes.arrayBuffer();
         buffer = Buffer.from(arrayBuf);
       }
 
-      // Save to public/assets/mirrored
+      if (buffer.length === 0 || buffer.length > MAX_IMAGE_BYTES) {
+        return res.status(400).json({ error: 'Image size must be between 1 byte and 10 MB.' });
+      }
+
       fs.writeFileSync(targetFilePath, buffer);
 
-      // If dist/assets/mirrored exists (in production build), copy it there too
-      const distMirrorDir = path.join(process.cwd(), 'dist', 'assets', 'mirrored');
-      if (fs.existsSync(path.join(process.cwd(), 'dist'))) {
+      const distRoot = path.resolve(process.cwd(), 'dist');
+      const distMirrorDir = path.resolve(distRoot, 'assets', 'mirrored');
+      if (fs.existsSync(distRoot)) {
         if (!fs.existsSync(distMirrorDir)) fs.mkdirSync(distMirrorDir, { recursive: true });
-        fs.writeFileSync(path.join(distMirrorDir, fileName), buffer);
+        const distTarget = path.resolve(distMirrorDir, fileName);
+        if (distTarget.startsWith(distMirrorDir + path.sep)) {
+          fs.writeFileSync(distTarget, buffer);
+        }
       }
 
       const localUrl = `/assets/mirrored/${fileName}`;
@@ -1164,9 +2365,28 @@ async function startServer() {
         paidAmount,
         paymentStatus,
         paymentReference,
+        paymentProofToken,
         promoCode,
         bookingReference,
       } = req.body || {};
+
+      // Enforce server-verified Razorpay payment proof whenever marking booking Paid / Online
+      const requestedPaid = Number(paidAmount || 0);
+      let verifiedOnlinePayment = false;
+      if (paymentStatus === 'Paid' || requestedPaid > 0) {
+        const proofPayload = verifySessionToken(paymentProofToken);
+        if (
+          !proofPayload ||
+          proofPayload.scope !== 'payment_proof' ||
+          (paymentReference && proofPayload.paymentId !== paymentReference)
+        ) {
+          return res.status(400).json({
+            success: false,
+            error: 'Verified online payment proof is required before confirming a Paid booking.',
+          });
+        }
+        verifiedOnlinePayment = true;
+      }
 
       const session = await getYanoljaLinkSession(
         bookingUrl || 'https://letsbook.me/booking/sunmoonsuites',
@@ -1229,17 +2449,14 @@ async function startServer() {
         rawDigits.length > 10 ? rawDigits.slice(rawDigits.length - 10) : rawDigits || '9999999999';
       const formattedMobile = `+91-${cleanMobile}`;
 
-      // Option B: Format explicit tariff, offer details, and balance due for front desk in Yanolja Remarks
       const rate = Number(ratePerNight || 0);
       const total = Number(totalAmount || 0);
-      const paid = Number(paidAmount || 0);
+      const paid = verifiedOnlinePayment ? requestedPaid : 0;
       const balance = Math.max(0, total - paid);
 
       let offerDescription = 'Direct Website Tariff';
-      if (rate === 999 || (!promoCode && rate > 0)) {
-        offerDescription = `Direct Website Inaugural Offer at ₹${rate}/night`;
-      } else if (promoCode) {
-        offerDescription = `Direct Website Offer (${promoCode}) at ₹${rate}/night`;
+      if (promoCode) {
+        offerDescription = `Direct Website Offer (${String(promoCode).slice(0, 40)}) at ₹${rate}/night`;
       } else if (rate > 0) {
         offerDescription = `Direct Website Tariff at ₹${rate}/night`;
       }
@@ -1350,8 +2567,8 @@ async function startServer() {
     }
   });
 
-  // 4. Get SQL Migration Content
-  app.get('/api/migrations/sql', (req, res) => {
+  // 4. Get SQL Migration Content (Admin Protected)
+  app.get('/api/migrations/sql', requireStaffAuth, (req, res) => {
     try {
       const sqlPath = path.join(process.cwd(), 'supabase', 'migrations', '20260921000000_initial_schema.sql');
       if (fs.existsSync(sqlPath)) {
@@ -1365,10 +2582,10 @@ async function startServer() {
     }
   });
 
-  // 5. Get Quick RLS Fix SQL Content
-  app.get('/api/migrations/rls-fix', (req, res) => {
+  // 5. Get Hardened RLS Fix SQL Content (Admin Protected)
+  app.get('/api/migrations/rls-fix', requireStaffAuth, (req, res) => {
     try {
-      const sqlPath = path.join(process.cwd(), 'supabase', 'migrations', '20260927000000_fix_all_rls_policies.sql');
+      const sqlPath = path.join(process.cwd(), 'supabase', 'migrations', '20261202000000_harden_rls_policies.sql');
       if (fs.existsSync(sqlPath)) {
         const content = fs.readFileSync(sqlPath, 'utf8');
         res.setHeader('Content-Type', 'text/plain');
@@ -1380,8 +2597,8 @@ async function startServer() {
     }
   });
 
-  // 5a. Get CRM & Leads SQL Migration Content
-  app.get('/api/migrations/crm-sql', (req, res) => {
+  // 5a. Get CRM & Leads SQL Migration Content (Admin Protected)
+  app.get('/api/migrations/crm-sql', requireStaffAuth, (req, res) => {
     try {
       const sqlPath = path.join(
         process.cwd(),
@@ -1400,18 +2617,30 @@ async function startServer() {
     }
   });
 
-  // 5a-2. CRM Google Sheets CSV Proxy (Prevents CORS blocks when fetching Google Sheets CSVs)
-  app.post('/api/crm/fetch-sheet-csv', async (req, res) => {
+  // 5a-2. CRM Google Sheets CSV Proxy (Authenticated + Google Domain Allowlisted SSRF Guard)
+  app.post('/api/crm/fetch-sheet-csv', requireStaffAuth, async (req, res) => {
     try {
       const { url } = req.body || {};
       if (!url || typeof url !== 'string') {
         return res.status(400).json({ success: false, error: 'Sheet URL is required.' });
       }
 
-      const resp = await fetch(url.trim(), {
+      const urlCheck = await isSafePublicUrl(url, [
+        'docs.google.com',
+        'sheets.googleapis.com',
+        'googleusercontent.com',
+      ]);
+      if (!urlCheck.safe || !urlCheck.url) {
+        return res.status(400).json({
+          success: false,
+          error: urlCheck.error || 'Only Google Sheets HTTPS URLs are allowed.',
+        });
+      }
+
+      const resp = await fetch(urlCheck.url.toString(), {
+        redirect: 'manual',
         headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+          'User-Agent': YANOLJA_BROWSER_UA,
           Accept: 'text/csv,text/plain,*/*',
         },
       });
@@ -1426,21 +2655,24 @@ async function startServer() {
       const csvText = await resp.text();
       return res.json({ success: true, csvText });
     } catch (err: any) {
-      return res.status(500).json({
+      return res.status(502).json({
         success: false,
         error: err?.message || 'Failed to fetch Google Sheet CSV.',
       });
     }
   });
 
-  // 5a-3. CRM Direct Gmail SMTP & Cloudflare Worker Relay Email Dispatch
+  // 5a-3. Consolidated Authenticated CRM Gmail SMTP & Worker Relay Email Dispatch
   const handleCrmEmailSend = async (req: express.Request, res: express.Response) => {
     try {
+      await ensureSecretsHydrated().catch(() => {});
       const {
         to,
         leadName,
         subject,
         message,
+        body,
+        gmailConfig,
         gmailUser,
         gmailPass,
         workerUrl,
@@ -1448,37 +2680,59 @@ async function startServer() {
         senderName,
       } = req.body || {};
 
-      if (!to || typeof to !== 'string' || !to.includes('@')) {
+      if (!isValidSingleEmail(to)) {
         return res.status(400).json({ success: false, error: 'Valid recipient email is required.' });
       }
 
-      const cleanRecipient = to.trim();
-      const resolvedLeadName = (leadName || 'Valued Guest').trim();
-      const resolvedSenderName = (senderName || 'Sun Moon Suites CRM').trim();
-      const resolvedSubject = String(
-        subject || `Greetings from ${resolvedSenderName}`
-      ).replace(/\{name\}/gi, resolvedLeadName);
-      const resolvedMessage = String(message || '').replace(/\{name\}/gi, resolvedLeadName);
+      const cleanRecipient = String(to).trim();
+      const resolvedLeadName = stripHeaderInjection(leadName || 'Valued Guest', 80) || 'Valued Guest';
+      const resolvedSenderName =
+        stripHeaderInjection(senderName || gmailConfig?.senderName || integrationSecrets.senderName || 'Sun Moon Suites CRM', 80) ||
+        'Sun Moon Suites CRM';
 
-      // Mode 1: Cloudflare Worker Relay if configured and no direct Gmail App Password provided
-      const cleanWorkerUrl = (workerUrl || '').trim();
-      const cleanGmailUser = (gmailUser || process.env.GMAIL_USER || 'sunmoonsuites@gmail.com').trim();
-      const cleanGmailPass = String(gmailPass || process.env.GMAIL_APP_PASSWORD || '')
+      const rawSubject = String(subject || `Greetings from ${resolvedSenderName}`).replace(/\{name\}/gi, resolvedLeadName);
+      const resolvedSubject = stripHeaderInjection(rawSubject, 200);
+      const resolvedMessage = String(message ?? body ?? '').replace(/\{name\}/gi, resolvedLeadName);
+
+      const cleanWorkerUrl = String(workerUrl || gmailConfig?.workerUrl || integrationSecrets.crmWorkerUrl || '').trim();
+      const cleanWorkerSecret = String(
+        workerSecret || gmailConfig?.workerSecret || integrationSecrets.crmWorkerSecret || ''
+      ).trim();
+      const rawSenderUser = String(
+        gmailUser || gmailConfig?.user || integrationSecrets.gmailUser || process.env.GMAIL_USER || 'sunmoonsuites@gmail.com'
+      ).trim();
+      const cleanGmailUser = isValidSingleEmail(rawSenderUser) ? rawSenderUser : 'sunmoonsuites@gmail.com';
+      const cleanGmailPass = String(
+        gmailPass || gmailConfig?.pass || integrationSecrets.gmailAppPassword || process.env.GMAIL_APP_PASSWORD || ''
+      )
         .trim()
         .replace(/\s+/g, '');
 
+      const safeHtmlMessage = escapeHtml(resolvedMessage).replace(/\n/g, '<br/>');
+
       if (cleanWorkerUrl && !cleanGmailPass) {
-        const workerResp = await fetch(cleanWorkerUrl, {
+        const wCheck = await isSafePublicUrl(cleanWorkerUrl);
+        if (!wCheck.safe || !wCheck.url) {
+          return res.status(400).json({
+            success: false,
+            error: wCheck.error || 'Unsafe worker relay URL.',
+          });
+        }
+
+        const workerResp = await fetch(wCheck.url.toString(), {
           method: 'POST',
+          redirect: 'manual',
           headers: {
             'Content-Type': 'application/json',
-            ...(workerSecret ? { Authorization: `Bearer ${workerSecret}`, 'X-Worker-Secret': workerSecret } : {}),
+            ...(cleanWorkerSecret
+              ? { Authorization: `Bearer ${cleanWorkerSecret}`, 'X-Worker-Secret': cleanWorkerSecret }
+              : {}),
           },
           body: JSON.stringify({
             to: cleanRecipient,
             subject: resolvedSubject,
             text: resolvedMessage,
-            html: `<div style="font-family: Georgia, serif; line-height: 1.6; color: #1e293b;">${resolvedMessage.replace(/\n/g, '<br/>')}</div>`,
+            html: `<div style="font-family: Georgia, serif; line-height: 1.6; color: #1e293b;">${safeHtmlMessage}</div>`,
           }),
         });
 
@@ -1497,7 +2751,6 @@ async function startServer() {
         });
       }
 
-      // Mode 2: Direct Node.js Gmail SMTP (Nodemailer)
       if (!cleanGmailPass) {
         return res.status(400).json({
           success: false,
@@ -1517,11 +2770,11 @@ async function startServer() {
       const htmlBody = `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Georgia, serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
           <div style="background: #0F172A; padding: 22px 24px; border-bottom: 3px solid #C8A45D;">
-            <h2 style="margin: 0; color: #C8A45D; font-family: Georgia, serif; font-size: 20px; letter-spacing: 0.5px;">${resolvedSenderName}</h2>
+            <h2 style="margin: 0; color: #C8A45D; font-family: Georgia, serif; font-size: 20px; letter-spacing: 0.5px;">${escapeHtml(resolvedSenderName)}</h2>
             <p style="margin: 4px 0 0 0; color: #94a3b8; font-size: 12px;">Sector 117, Noida &bull; Guest Relations &amp; Reservations</p>
           </div>
           <div style="padding: 28px 24px; color: #1e293b; font-size: 14px; line-height: 1.7;">
-            ${resolvedMessage.replace(/\n/g, '<br/>')}
+            ${safeHtmlMessage}
           </div>
           <div style="background: #f8fafc; padding: 14px 24px; border-top: 1px solid #e2e8f0; font-size: 11px; color: #64748b; text-align: center;">
             Sun Moon Suites &bull; GT-20, Sector 117, Noida, Uttar Pradesh 201316 &bull; +91 8586868442
@@ -1530,7 +2783,7 @@ async function startServer() {
       `;
 
       await transporter.sendMail({
-        from: `"${resolvedSenderName}" <${cleanGmailUser}>`,
+        from: `"${resolvedSenderName.replace(/"/g, '')}" <${cleanGmailUser}>`,
         to: cleanRecipient,
         subject: resolvedSubject,
         text: resolvedMessage,
@@ -1550,13 +2803,13 @@ async function startServer() {
     }
   };
 
-  app.post('/api/crm/send-email', handleCrmEmailSend);
-  app.post('/api/communications/reply', handleCrmEmailSend);
+  app.post('/api/crm/send-email', requireStaffAuth, handleCrmEmailSend);
+  app.post('/api/communications/reply', requireStaffAuth, handleCrmEmailSend);
 
-  app.post('/api/crm/test-email', async (req, res) => {
+  app.post('/api/crm/test-email', requireStaffAuth, async (req, res) => {
     try {
       const { gmailUser, gmailPass, workerUrl, workerSecret, testRecipient } = req.body || {};
-      const targetEmail = (testRecipient || gmailUser || 'sunmoonsuites@gmail.com').trim();
+      const targetEmail = (testRecipient || gmailUser || integrationSecrets.gmailUser || 'sunmoonsuites@gmail.com').trim();
       req.body = {
         ...req.body,
         to: targetEmail,
@@ -1578,8 +2831,8 @@ async function startServer() {
     }
   });
 
-  // 5b. AI Vision SEO Photo Category, Name & Caption Optimizer for Hotel Gallery
-  app.post('/api/gallery/ai-seo-optimize', async (req, res) => {
+  // 5b. AI Vision SEO Photo Category, Name & Caption Optimizer for Hotel Gallery (Admin Protected + SSRF-safe)
+  app.post('/api/gallery/ai-seo-optimize', requireStaffAuth, async (req, res) => {
     try {
       const { hotelName, address, city, items } = req.body || {};
       if (!Array.isArray(items) || items.length === 0) {
@@ -1626,7 +2879,6 @@ async function startServer() {
         'Suite Room',
       ]);
 
-      // Helper to fetch image bytes as base64 from image_url or data URI
       const fetchImageInlineData = async (
         imageUrl?: string,
         imageBase64?: string,
@@ -1648,15 +2900,21 @@ async function startServer() {
           return null;
         }
 
-        if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
+        const urlCheck = await isSafePublicUrl(imageUrl);
+        if (urlCheck.safe && urlCheck.url) {
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 8000);
           try {
-            const resp = await fetch(imageUrl, { signal: controller.signal });
+            const resp = await fetch(urlCheck.url.toString(), {
+              signal: controller.signal,
+              redirect: 'manual',
+            });
             clearTimeout(timeout);
             if (!resp.ok) return null;
             const contentType = resp.headers.get('content-type') || 'image/jpeg';
+            if (!contentType.toLowerCase().startsWith('image/')) return null;
             const buf = await resp.arrayBuffer();
+            if (buf.byteLength > 8 * 1024 * 1024) return null;
             return {
               mimeType: contentType.split(';')[0].trim() || 'image/jpeg',
               data: Buffer.from(buf).toString('base64'),
@@ -1857,17 +3115,23 @@ For each photo, return an object with:
     });
   };
 
-  app.get('/api/notifications', (req, res) => {
+  app.get('/api/notifications', requireStaffAuth, (req, res) => {
     res.json({ notifications: notificationsStore });
   });
 
   app.get('/api/notifications/stream', (req, res) => {
+    const queryToken = typeof req.query.token === 'string' ? req.query.token : null;
+    const token = extractBearerToken(req) || queryToken;
+    const payload = verifySessionToken(token);
+    if (!payload || payload.scope !== 'staff') {
+      return res.status(401).json({ error: 'Authentication required for live alert stream.' });
+    }
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    // Initial state sync on connect
     res.write(`event: notifications:init\ndata: ${JSON.stringify(notificationsStore)}\n\n`);
     sseClients.add(res);
 
@@ -1892,8 +3156,23 @@ For each photo, return an object with:
       return res.status(400).json({ error: 'Missing required notification fields' });
     }
 
-    const id = incoming.id || `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    // Idempotency guard: skip duplicate IDs
+    const allowedTypes = new Set(['checkin', 'enquiry', 'maintenance']);
+    if (!allowedTypes.has(incoming.type)) {
+      return res.status(400).json({ error: 'Invalid notification type' });
+    }
+
+    const allowedTabs = new Set(['frontdesk', 'enquiries', 'housekeeping', 'reservations']);
+    const defaultTab =
+      incoming.type === 'checkin'
+        ? 'frontdesk'
+        : incoming.type === 'enquiry'
+        ? 'enquiries'
+        : 'housekeeping';
+    const targetTab = incoming.targetTab && allowedTabs.has(incoming.targetTab)
+      ? incoming.targetTab
+      : defaultTab;
+
+    const id = incoming.id ? String(incoming.id).slice(0, 80) : `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const existing = notificationsStore.find((n) => n.id === id);
     if (existing) {
       return res.json({ notification: existing, duplicate: true });
@@ -1902,18 +3181,12 @@ For each photo, return an object with:
     const created: ServerNotification = {
       id,
       type: incoming.type,
-      title: incoming.title,
-      message: incoming.message,
-      targetTab:
-        incoming.targetTab ||
-        (incoming.type === 'checkin'
-          ? 'frontdesk'
-          : incoming.type === 'enquiry'
-          ? 'enquiries'
-          : 'housekeeping'),
+      title: stripHeaderInjection(incoming.title, 160),
+      message: String(incoming.message).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '').trim().slice(0, 500),
+      targetTab,
       read: false,
-      created_at: incoming.created_at || new Date().toISOString(),
-      meta: incoming.meta || {},
+      created_at: new Date().toISOString(),
+      meta: incoming.meta && typeof incoming.meta === 'object' ? incoming.meta : {},
     };
 
     notificationsStore.unshift(created);
@@ -1925,7 +3198,7 @@ For each photo, return an object with:
     return res.status(201).json({ notification: created });
   });
 
-  app.patch('/api/notifications/:id/read', (req, res) => {
+  app.patch('/api/notifications/:id/read', requireStaffAuth, (req, res) => {
     const { id } = req.params;
     const item = notificationsStore.find((n) => n.id === id);
     if (item) {
@@ -1935,7 +3208,7 @@ For each photo, return an object with:
     return res.json({ success: true });
   });
 
-  app.post('/api/notifications/read-all', (req, res) => {
+  app.post('/api/notifications/read-all', requireStaffAuth, (req, res) => {
     notificationsStore.forEach((n) => {
       n.read = true;
     });
@@ -1943,128 +3216,32 @@ For each photo, return an object with:
     return res.json({ success: true });
   });
 
-  app.delete('/api/notifications', (req, res) => {
+  app.delete('/api/notifications', requireStaffAuth, (req, res) => {
     notificationsStore.length = 0;
     broadcastSSE('notifications:cleared', {});
     return res.json({ success: true });
   });
 
-  // 6b. Luxury CRM & Leads Server Endpoints (Google Sheets CSV Proxy & Email Dispatch)
-  app.post('/api/crm/fetch-sheet-csv', async (req, res) => {
-    try {
-      const { url } = req.body || {};
-      if (!url || typeof url !== 'string') {
-        return res.status(400).json({ success: false, error: 'Missing Google Sheet CSV URL' });
-      }
-      const resp = await fetch(url, {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-          Accept: 'text/csv,text/plain,*/*',
-        },
-      });
-      if (!resp.ok) {
-        return res.status(resp.status).json({
-          success: false,
-          error: `Google Sheets returned HTTP ${resp.status}. Make sure the sheet is shared as "Anyone with the link can view" or published to web.`,
-        });
-      }
-      const csvText = await resp.text();
-      return res.json({ success: true, csvText });
-    } catch (err: any) {
-      return res.status(502).json({
-        success: false,
-        error: err?.message || 'Failed to fetch Google Sheet CSV.',
-      });
-    }
-  });
-
-  app.post('/api/crm/send-email', async (req, res) => {
-    try {
-      const { to, subject, body, gmailConfig } = req.body || {};
-      if (!to || !subject || !body) {
-        return res.status(400).json({
-          success: false,
-          error: 'Recipient email, subject, and body are required.',
-        });
-      }
-
-      const workerUrl = String(gmailConfig?.workerUrl || '').trim();
-      const workerSecret = String(gmailConfig?.workerSecret || '').trim();
-      const senderUser = String(gmailConfig?.user || process.env.GMAIL_USER || 'sunmoonsuites@gmail.com').trim();
-      const senderPass = String(gmailConfig?.pass || process.env.GMAIL_APP_PASSWORD || '')
-        .trim()
-        .replace(/\s+/g, '');
-      const senderName = String(gmailConfig?.senderName || 'Sun Moon Suites CRM').trim();
-
-      // Option 1: Cloudflare / Custom Worker Relay
-      if (workerUrl) {
-        const wResp = await fetch(workerUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(workerSecret ? { Authorization: `Bearer ${workerSecret}`, 'x-worker-secret': workerSecret } : {}),
-          },
-          body: JSON.stringify({
-            to,
-            subject,
-            text: body,
-            user: senderUser,
-            pass: senderPass,
-          }),
-        });
-        if (wResp.ok) {
-          return res.json({ success: true });
-        }
-      }
-
-      // Option 2: Direct Gmail SMTP via Nodemailer
-      if (!senderPass) {
-        return res.status(400).json({
-          success: false,
-          error:
-            'Google 16-Character App Password is not configured yet in CRM Settings. Please add it in CRM Settings or use "Open Default Mail App".',
-        });
-      }
-
-      const transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: {
-          user: senderUser,
-          pass: senderPass,
-        },
-      });
-
-      await transporter.sendMail({
-        from: `"${senderName}" <${senderUser}>`,
-        to,
-        subject,
-        text: body,
-      });
-
-      return res.json({ success: true });
-    } catch (err: any) {
-      return res.status(500).json({
-        success: false,
-        error: err?.message || 'Failed to send email via Gmail SMTP.',
-      });
-    }
-  });
-
-  // 7. Server-Side Supabase Proxy (Ensures 100% reliability on Indian ISPs like Jio/Airtel where *.supabase.co may time out)
+  // 7. Hardened Server-Side Supabase Proxy (Strict *.supabase.co HTTPS target validation)
   app.use('/api/supabase-proxy', async (req, res) => {
-    const targetBase =
+    const rawTarget =
       (req.headers['x-supabase-target-base'] as string) ||
       process.env.VITE_SUPABASE_URL ||
       process.env.SUPABASE_URL ||
-      '';
+      DEFAULT_PUBLIC_SUPABASE_URL;
 
-    if (!targetBase) {
-      return res.status(503).json({ error: 'Supabase URL not configured on server' });
+    const validation = isValidSupabaseTargetBase(rawTarget);
+    if (!validation.valid || !validation.cleanBase) {
+      const status = rawTarget ? 400 : 503;
+      return res.status(status).json({ error: validation.error || 'Supabase URL not configured on server' });
     }
 
-    const cleanBase = targetBase.replace(/\/+$/, '');
-    const targetUrl = `${cleanBase}${req.url}`;
+    const subPath = req.url || '/';
+    if (!subPath.startsWith('/') || subPath.startsWith('//') || subPath.includes('..')) {
+      return res.status(400).json({ error: 'Invalid Supabase proxy request path.' });
+    }
+
+    const targetUrl = `${validation.cleanBase}${subPath}`;
 
     try {
       const forwardHeaders: Record<string, string> = {};
@@ -2082,6 +3259,7 @@ For each photo, return an object with:
       const upstream = await fetch(targetUrl, {
         method: req.method,
         headers: forwardHeaders,
+        redirect: 'manual',
         body: hasBody && req.body ? JSON.stringify(req.body) : undefined,
       });
 

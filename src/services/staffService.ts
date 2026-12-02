@@ -10,90 +10,171 @@ import {
 } from './authService';
 import { StaffUser, StaffRole } from '../types';
 import { logAction } from './auditService';
+import {
+  clearStaffSession,
+  getStaffAuthHeaders,
+  MemoryStaffUser,
+  setStaffSession,
+} from '../lib/authSession';
 
 const LOCAL_STORAGE_STAFF_KEY = 'pms_custom_staff_users';
 
-export interface StoredStaffAccount extends StaffUser {
-  password?: string;
-}
-
-export const DEFAULT_STAFF_ACCOUNTS: StoredStaffAccount[] = [
-  {
-    id: 'staff-super-admin-1',
-    hotel_id: 'default-hotel-id',
-    email: 'sunmoonsuites@gmail.com',
-    full_name: 'Hotel Owner (Super Admin)',
-    phone: '+91 96678 13353',
-    role: 'SUPER ADMIN',
-    is_active: true,
-    password: 'admin123',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'staff-super-admin-2',
-    hotel_id: 'default-hotel-id',
-    email: 'admin@sunmoonsuites.in',
-    full_name: 'General Manager (Super Admin)',
-    phone: '+91 96678 13353',
-    role: 'SUPER ADMIN',
-    is_active: true,
-    password: 'admin123',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'staff-frontdesk-1',
-    hotel_id: 'default-hotel-id',
-    email: 'reception@sunmoonsuites.in',
-    full_name: 'Front Desk Reception',
-    phone: '+91 96678 13353',
-    role: 'FRONT DESK',
-    is_active: true,
-    password: 'staff123',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-];
-
-function getStoredStaff(): StoredStaffAccount[] {
+function purgeLegacyLocalStaffCredentials(): void {
+  if (typeof window === 'undefined') return;
   try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_STAFF_KEY);
-    if (!raw) {
-      localStorage.setItem(LOCAL_STORAGE_STAFF_KEY, JSON.stringify(DEFAULT_STAFF_ACCOUNTS));
-      return DEFAULT_STAFF_ACCOUNTS;
-    }
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_STAFF_ACCOUNTS;
+    localStorage.removeItem(LOCAL_STORAGE_STAFF_KEY);
+    localStorage.removeItem('pms_staff_user');
+    sessionStorage.removeItem('pms_staff_user');
   } catch {
-    return DEFAULT_STAFF_ACCOUNTS;
+    // ignore
   }
 }
 
-function saveStoredStaff(list: StoredStaffAccount[]) {
-  try {
-    localStorage.setItem(LOCAL_STORAGE_STAFF_KEY, JSON.stringify(list));
-  } catch (err) {
-    console.error('Failed to save staff accounts locally:', err);
+function mapServerRoleToUiRole(role?: string): MemoryStaffUser['role'] {
+  switch (String(role || '').toUpperCase()) {
+    case 'SUPER ADMIN':
+      return 'Owner / Super Admin';
+    case 'ADMIN':
+      return 'Manager';
+    case 'HOUSEKEEPING':
+      return 'Housekeeping';
+    case 'ACCOUNTS':
+      return 'Accountant';
+    default:
+      return 'Front Desk';
   }
+}
+
+function getPermissionsForUiRole(uiRole: MemoryStaffUser['role']) {
+  const isOwner = uiRole === 'Owner / Super Admin';
+  const isManager = uiRole === 'Manager';
+  const isAdmin = isOwner || isManager;
+  return {
+    dashboard: true,
+    bookings: isAdmin || uiRole === 'Front Desk',
+    rooms: isAdmin || uiRole === 'Front Desk' || uiRole === 'Housekeeping',
+    guests: isAdmin || uiRole === 'Front Desk',
+    billing: isAdmin || uiRole === 'Accountant' || uiRole === 'Front Desk',
+    analytics: isAdmin || uiRole === 'Accountant',
+    settings: isOwner || isManager,
+    crm: isAdmin || uiRole === 'Front Desk',
+    staffManagement: isOwner || isManager,
+  };
+}
+
+export function mapServerUserToMemoryUser(user: any): MemoryStaffUser {
+  const uiRole = mapServerRoleToUiRole(user?.role);
+  return {
+    id: String(user?.id || `staff-${Date.now()}`),
+    name: String(user?.full_name || user?.name || user?.email || 'Staff Member'),
+    email: String(user?.email || '').toLowerCase(),
+    role: uiRole,
+    phone: user?.phone || '',
+    active: user?.is_active !== false,
+    lastActive: new Date().toISOString(),
+    permissions: getPermissionsForUiRole(uiRole),
+  };
+}
+
+export async function getStaffSetupStatus(): Promise<{
+  initialized: boolean;
+  envPasscodeConfigured: boolean;
+}> {
+  purgeLegacyLocalStaffCredentials();
+  try {
+    const res = await fetch('/api/staff/setup-status', { cache: 'no-store' });
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {
+    // ignore
+  }
+  return { initialized: true, envPasscodeConfigured: false };
+}
+
+export async function claimInitialAdminAccount(params: {
+  email: string;
+  fullName: string;
+  password: string;
+}): Promise<{ success: boolean; user?: StaffUser; error?: string }> {
+  purgeLegacyLocalStaffCredentials();
+  try {
+    const res = await fetch('/api/staff/claim-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success && data?.token && data?.user) {
+      setStaffSession(data.token, mapServerUserToMemoryUser(data.user));
+      return { success: true, user: data.user };
+    }
+    return {
+      success: false,
+      error: data?.error || 'Could not initialize admin access.',
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error.' };
+  }
+}
+
+export async function exchangeSupabaseTokenForStaffSession(
+  accessToken: string
+): Promise<{ success: boolean; user?: StaffUser; error?: string }> {
+  purgeLegacyLocalStaffCredentials();
+  try {
+    const res = await fetch('/api/staff/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ supabaseAccessToken: accessToken }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success && data?.token && data?.user) {
+      setStaffSession(data.token, mapServerUserToMemoryUser(data.user));
+      return { success: true, user: data.user };
+    }
+    return { success: false, error: data?.error || 'Unauthorized session.' };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Session exchange failed.' };
+  }
+}
+
+export async function verifyServerStaffSession(): Promise<MemoryStaffUser | null> {
+  const headers = getStaffAuthHeaders();
+  if (!headers.Authorization) return null;
+  try {
+    const res = await fetch('/api/staff/session', { headers, cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.authenticated && data?.user) {
+        return mapServerUserToMemoryUser(data.user);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 export async function getStaffUsers(hotelId: string): Promise<StaffUser[]> {
-  const localStaff = getStoredStaff();
-  const remoteStaff = await getStaffList(hotelId);
-
-  if (remoteStaff && remoteStaff.length > 0) {
-    // Merge remote staff with local passwords if any
-    const merged: StoredStaffAccount[] = [...remoteStaff];
-    for (const localItem of localStaff) {
-      if (!merged.some((r) => r.email.toLowerCase() === localItem.email.toLowerCase())) {
-        merged.push(localItem);
+  purgeLegacyLocalStaffCredentials();
+  try {
+    const res = await fetch('/api/staff/users', {
+      headers: { ...getStaffAuthHeaders() },
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data?.users)) {
+        return data.users;
       }
     }
-    return merged;
+  } catch {
+    // fallback to Supabase profiles roster if available
   }
 
-  return localStaff;
+  const remoteStaff = await getStaffList(hotelId);
+  return remoteStaff || [];
 }
 
 export interface CreateStaffParams {
@@ -119,7 +200,7 @@ export async function createStaffUser(
       ? arg1
       : {
           email: arg1,
-          password: arg2 || 'staff123',
+          password: arg2 || '',
           full_name: arg3 || '',
           role: arg4 || 'FRONT DESK',
           phone: arg5 || '',
@@ -127,42 +208,52 @@ export async function createStaffUser(
           is_active: true,
         };
 
-  const current = getStoredStaff();
-  const exists = current.some((u) => u.email.toLowerCase() === params.email.trim().toLowerCase());
-  if (exists) {
-    return { success: false, error: 'A staff account with this email already exists.' };
+  const cleanPass = String(params.password || '').trim();
+  if (cleanPass.length < 6) {
+    return { success: false, error: 'A staff password of at least 6 characters is required.' };
   }
 
-  const newStaff: StoredStaffAccount = {
-    id: `staff-${Date.now()}`,
-    hotel_id: params.hotel_id || 'default-hotel-id',
-    email: params.email.trim().toLowerCase(),
-    full_name: params.full_name.trim(),
-    phone: params.phone?.trim() || '',
-    role: params.role,
-    is_active: params.is_active ?? true,
-    password: params.password || 'staff123',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  };
-
-  saveStoredStaff([newStaff, ...current]);
-
-  // Also attempt Supabase creation if connected
   try {
-    await createStaffAuth(
-      newStaff.email,
-      newStaff.password || 'staff123',
-      newStaff.full_name,
-      newStaff.role,
-      newStaff.phone || '',
-      newStaff.hotel_id || 'default-hotel-id'
-    );
-  } catch {
-    // Local storage already succeeded
-  }
+    const res = await fetch('/api/staff/users', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify({
+        hotel_id: params.hotel_id,
+        email: params.email.trim().toLowerCase(),
+        full_name: params.full_name.trim(),
+        phone: params.phone?.trim() || '',
+        role: params.role,
+        is_active: params.is_active ?? true,
+        password: cleanPass,
+      }),
+    });
 
-  return { success: true };
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.error || 'Failed to create staff account.' };
+    }
+
+    // Attempt Supabase Auth sync silently if connected
+    try {
+      await createStaffAuth(
+        params.email.trim().toLowerCase(),
+        cleanPass,
+        params.full_name.trim(),
+        params.role,
+        params.phone || '',
+        params.hotel_id || 'default-hotel-id'
+      );
+    } catch {
+      // Non-blocking
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error creating staff account.' };
+  }
 }
 
 export async function updateStaffUser(
@@ -170,35 +261,44 @@ export async function updateStaffUser(
   hotelId: string,
   data: { is_active?: boolean; full_name?: string; role?: StaffRole; password?: string }
 ): Promise<{ success: boolean; error?: string }> {
-  const current = getStoredStaff();
-  const updated = current.map((s) =>
-    s.id === profileId
-      ? {
-          ...s,
-          ...(data.is_active !== undefined ? { is_active: data.is_active } : {}),
-          ...(data.full_name !== undefined ? { full_name: data.full_name } : {}),
-          ...(data.role !== undefined ? { role: data.role } : {}),
-          ...(data.password ? { password: data.password } : {}),
-          updated_at: new Date().toISOString(),
-        }
-      : s
-  );
-  saveStoredStaff(updated);
-
-  if (data.is_active !== undefined) {
-    try {
-      await updateStatusAuth(profileId, data.is_active, hotelId);
-    } catch {
-      // Handled locally
+  try {
+    const res = await fetch(`/api/staff/users/${encodeURIComponent(profileId)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify(data),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.success) {
+      return { success: false, error: body?.error || 'Failed to update staff account.' };
     }
+
+    if (data.is_active !== undefined) {
+      try {
+        await updateStatusAuth(profileId, data.is_active, hotelId);
+      } catch {
+        // Non-blocking
+      }
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to update staff account.' };
   }
-  return { success: true };
 }
 
-export async function deleteStaffUser(profileId: string): Promise<{ success: boolean }> {
-  const current = getStoredStaff();
-  saveStoredStaff(current.filter((s) => s.id !== profileId));
-  return { success: true };
+export async function deleteStaffUser(profileId: string): Promise<{ success: boolean; error?: string }> {
+  try {
+    const res = await fetch(`/api/staff/users/${encodeURIComponent(profileId)}`, {
+      method: 'DELETE',
+      headers: { ...getStaffAuthHeaders() },
+    });
+    const body = await res.json().catch(() => null);
+    return { success: Boolean(res.ok && body?.success), error: body?.error };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to delete staff account.' };
+  }
 }
 
 export async function updateStaffStatus(
@@ -214,43 +314,45 @@ export async function signInStaff(
   password: string,
   _hotelId?: string
 ): Promise<{ success: boolean; user?: StaffUser; error?: string }> {
+  purgeLegacyLocalStaffCredentials();
   const cleanEmail = email.trim().toLowerCase();
-  const cleanPassword = password.trim();
+  const cleanPassword = password;
 
   if (!cleanEmail || !cleanPassword) {
     return { success: false, error: 'Please enter both email address and password.' };
   }
 
-  // 1. Check local / dual-storage staff accounts first
-  const localStaff = getStoredStaff();
-  const matchedLocal = localStaff.find((u) => u.email.toLowerCase() === cleanEmail);
-
-  if (matchedLocal) {
-    if (!matchedLocal.is_active) {
-      return {
-        success: false,
-        error: 'This staff account is suspended. Please contact the Super Admin.',
-      };
+  // 1. Verify against server-side salted scrypt password store
+  try {
+    const res = await fetch('/api/staff/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, password: cleanPassword }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success && data?.token && data?.user) {
+      setStaffSession(data.token, mapServerUserToMemoryUser(data.user));
+      return { success: true, user: data.user };
     }
-    const expectedPassword = matchedLocal.password || 'admin123';
-    if (cleanPassword === expectedPassword) {
-      const { password: _pw, ...staffUser } = matchedLocal;
-      return { success: true, user: staffUser };
-    } else {
-      return {
-        success: false,
-        error: 'Invalid password. Please enter the correct password.',
-      };
+    if (res.status === 403 || res.status === 400) {
+      return { success: false, error: data?.error || 'Authentication failed.' };
     }
+  } catch {
+    // Fall through to Supabase Auth check if reachable
   }
 
-  // 2. Try Supabase Auth if not found in local list
+  // 2. Try Supabase Auth and exchange JWT for server session token
   const res = await signIn(cleanEmail, cleanPassword);
   if (res.success && res.profile) {
-    return {
-      success: true,
-      user: res.profile,
-    };
+    const { getSupabase } = await import('../lib/supabase');
+    const sb = getSupabase();
+    const { data: sessionData } = (await sb?.auth.getSession()) || { data: { session: null } };
+    if (sessionData?.session?.access_token) {
+      const exchanged = await exchangeSupabaseTokenForStaffSession(sessionData.session.access_token);
+      if (exchanged.success && exchanged.user) {
+        return exchanged;
+      }
+    }
   }
 
   return {
@@ -264,22 +366,10 @@ export async function createFirstSuperAdmin(
   email: string,
   password: string,
   fullName: string,
-  phone?: string
+  _phone?: string
 ): Promise<{ success: boolean; user?: StaffUser; error?: string }> {
-  const createRes = await createStaffUser({
-    hotel_id: hotelId,
-    email,
-    password,
-    full_name: fullName,
-    phone,
-    role: 'SUPER ADMIN',
-    is_active: true,
-  });
-
-  if (createRes.success) {
-    const loginRes = await signInStaff(email, password, hotelId);
-    return loginRes;
-  }
+  const claimRes = await claimInitialAdminAccount({ email, fullName, password });
+  if (claimRes.success) return claimRes;
 
   const res = await signUpInitialAdmin(email, password, fullName, hotelId);
   return {
@@ -290,15 +380,19 @@ export async function createFirstSuperAdmin(
 }
 
 export async function signOut(): Promise<void> {
-  localStorage.removeItem('pms_staff_user');
-  sessionStorage.removeItem('pms_staff_user');
+  const headers = getStaffAuthHeaders();
+  if (headers.Authorization) {
+    try {
+      await fetch('/api/staff/logout', { method: 'POST', headers });
+    } catch {
+      // ignore
+    }
+  }
+  clearStaffSession();
+  purgeLegacyLocalStaffCredentials();
   await supabaseSignOut();
 }
 
-/**
- * Initiates a password reset flow for a staff member via Supabase Auth (`resetPasswordForEmail`).
- * Also verifies whether the email belongs to a registered staff account.
- */
 export async function requestStaffPasswordReset(
   email: string,
   hotelId: string = 'default-hotel-id'
@@ -318,18 +412,6 @@ export async function requestStaffPasswordReset(
     };
   }
 
-  const localStaff = getStoredStaff();
-  const matchedLocal = localStaff.find((u) => u.email.toLowerCase() === cleanEmail);
-
-  if (matchedLocal && !matchedLocal.is_active) {
-    return {
-      success: false,
-      sentViaSupabase: false,
-      error: 'This staff account is currently deactivated. Please contact your Super Admin.',
-    };
-  }
-
-  // Trigger Supabase Auth password reset email
   const redirectUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/PMS?reset_password=true&email=${encodeURIComponent(cleanEmail)}`
@@ -342,7 +424,7 @@ export async function requestStaffPasswordReset(
       hotelId,
       `Password Reset Requested for ${cleanEmail}`,
       'StaffAuth',
-      matchedLocal?.id || cleanEmail,
+      cleanEmail,
       { email: cleanEmail, supabaseDispatched: supaRes.sentViaSupabase }
     );
   } catch {
@@ -353,20 +435,7 @@ export async function requestStaffPasswordReset(
     return {
       success: true,
       sentViaSupabase: true,
-      staffName: matchedLocal?.full_name,
-      message: `Password reset link has been sent to ${cleanEmail} via Supabase Auth. Please check your inbox (and spam folder).`,
-    };
-  }
-
-  // If Supabase rate-limited or user only exists in local/hybrid store, still allow recovery if matchedLocal exists
-  if (matchedLocal) {
-    return {
-      success: true,
-      sentViaSupabase: false,
-      staffName: matchedLocal.full_name,
-      message: supaRes.error
-        ? `Staff account verified (${matchedLocal.full_name}). Note from Supabase Auth: ${supaRes.error}`
-        : `Staff account verified for ${cleanEmail}.`,
+      message: `Password reset link has been sent to ${cleanEmail}. Please check your inbox (and spam folder).`,
     };
   }
 
@@ -375,13 +444,10 @@ export async function requestStaffPasswordReset(
     sentViaSupabase: false,
     error:
       supaRes.error ||
-      'No active staff account found with this email address, or Supabase Auth could not dispatch the reset email.',
+      'No active staff account found or Supabase Auth could not dispatch the reset email.',
   };
 }
 
-/**
- * Completes password recovery by updating the password in Supabase Auth and syncing local staff storage.
- */
 export async function completeStaffPasswordReset(
   email: string,
   newPassword: string,
@@ -397,30 +463,10 @@ export async function completeStaffPasswordReset(
     };
   }
 
-  // 1. Attempt to update authenticated recovery user in Supabase Auth
   const supaUpdate = await updateAuthUserPassword(trimmedPassword);
   const targetEmail = (supaUpdate.email || cleanEmail).toLowerCase();
 
-  // 2. Sync password in dual-storage staff list if account exists locally
-  const current = getStoredStaff();
-  let matchedStaff: StoredStaffAccount | undefined;
-  const updated = current.map((s) => {
-    if (s.email.toLowerCase() === targetEmail) {
-      matchedStaff = s;
-      return {
-        ...s,
-        password: trimmedPassword,
-        updated_at: new Date().toISOString(),
-      };
-    }
-    return s;
-  });
-
-  if (matchedStaff) {
-    saveStoredStaff(updated);
-  }
-
-  if (!supaUpdate.success && !matchedStaff) {
+  if (!supaUpdate.success) {
     return {
       success: false,
       error:
@@ -434,11 +480,11 @@ export async function completeStaffPasswordReset(
       hotelId,
       `Staff Password Reset Completed (${targetEmail})`,
       'StaffAuth',
-      matchedStaff?.id || targetEmail,
+      targetEmail,
       { email: targetEmail }
     );
   } catch {
-    // Ignore audit error
+    // Ignore
   }
 
   return {

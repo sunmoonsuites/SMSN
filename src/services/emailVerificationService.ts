@@ -1,11 +1,11 @@
 import { EmailVerificationConfig } from '../types';
+import { getStaffAuthHeaders } from '../lib/authSession';
 
 export interface SendOtpResponse {
   success: boolean;
   emailSent?: boolean;
   message?: string;
   token?: string;
-  devCode?: string;
   warning?: string;
   error?: string;
 }
@@ -23,7 +23,8 @@ export interface TestEmailResponse {
 }
 
 /**
- * Sends a 6-digit verification code to the guest's email via Gmail SMTP
+ * Sends a 6-digit verification code to the guest's email via server-side SMTP/Brevo/Resend.
+ * Never receives or stores plaintext OTPs in browser storage.
  */
 export async function sendVerificationOtp(
   email: string,
@@ -32,6 +33,13 @@ export async function sendVerificationOtp(
 ): Promise<SendOtpResponse> {
   const cleanEmail = email.trim().toLowerCase();
   try {
+    const safeEmailConfig = emailConfig
+      ? {
+          sender_email: emailConfig.sender_email,
+          sender_name: emailConfig.sender_name,
+        }
+      : undefined;
+
     const res = await fetch('/api/auth/send-verification-otp', {
       method: 'POST',
       headers: {
@@ -40,79 +48,36 @@ export async function sendVerificationOtp(
       body: JSON.stringify({
         email: cleanEmail,
         guestName: guestName?.trim(),
-        emailConfig,
+        emailConfig: safeEmailConfig,
       }),
     });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.token && typeof sessionStorage !== 'undefined') {
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success) {
+      if (data.token && typeof sessionStorage !== 'undefined') {
         sessionStorage.setItem(`sms_otp_token_${cleanEmail}`, data.token);
-      }
-      if (data && data.devCode && typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem(
-          `sms_otp_${cleanEmail}`,
-          JSON.stringify({ code: data.devCode, expiresAt: Date.now() + 15 * 60 * 1000 })
-        );
       }
       return data;
     }
 
-    const data = await res.json().catch(() => null);
-    if (data && data.token && typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(`sms_otp_token_${cleanEmail}`, data.token);
-    }
-    if (data && data.devCode) {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem(
-          `sms_otp_${cleanEmail}`,
-          JSON.stringify({ code: data.devCode, expiresAt: Date.now() + 15 * 60 * 1000 })
-        );
-      }
-      return {
-        success: true,
-        emailSent: false,
-        devCode: data.devCode,
-        message: data.message || `Verification code generated for ${cleanEmail}.`,
-        warning: data.warning || 'Instant Verification Code active. Enter code below or click Auto-Fill.',
-      };
-    }
-
-    // Fallback: Generate local verification code so guest is never blocked
-    const fallbackCode = Math.floor(100000 + Math.random() * 900000).toString();
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(
-        `sms_otp_${cleanEmail}`,
-        JSON.stringify({ code: fallbackCode, expiresAt: Date.now() + 15 * 60 * 1000 })
-      );
-    }
     return {
-      success: true,
+      success: false,
       emailSent: false,
-      devCode: fallbackCode,
-      message: `Verification code generated for ${cleanEmail}.`,
-      warning: 'Instant Verification Code active. Enter code below or click Auto-Fill.',
+      error:
+        data?.error ||
+        'Unable to send verification email right now. Please try Google Sign-In or verify server email configuration.',
     };
   } catch (err: any) {
-    const fallbackCode = Math.floor(100000 + Math.random() * 900000).toString();
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(
-        `sms_otp_${cleanEmail}`,
-        JSON.stringify({ code: fallbackCode, expiresAt: Date.now() + 15 * 60 * 1000 })
-      );
-    }
     return {
-      success: true,
+      success: false,
       emailSent: false,
-      devCode: fallbackCode,
-      message: `Verification code generated for ${cleanEmail}.`,
-      warning: 'Instant Verification Code active. Enter code below or click Auto-Fill.',
+      error: err?.message || 'Network error while sending verification email.',
     };
   }
 }
 
 /**
- * Validates the 6-digit OTP entered by the guest
+ * Validates the 6-digit OTP entered by the guest strictly on the server
  */
 export async function verifyOtp(email: string, code: string): Promise<VerifyOtpResponse> {
   const cleanEmail = email.trim().toLowerCase();
@@ -121,6 +86,7 @@ export async function verifyOtp(email: string, code: string): Promise<VerifyOtpR
   let storedToken: string | undefined;
   if (typeof sessionStorage !== 'undefined') {
     storedToken = sessionStorage.getItem(`sms_otp_token_${cleanEmail}`) || undefined;
+    sessionStorage.removeItem(`sms_otp_${cleanEmail}`);
   }
 
   try {
@@ -136,8 +102,8 @@ export async function verifyOtp(email: string, code: string): Promise<VerifyOtpR
       }),
     });
 
-    if (res.ok) {
-      const data = await res.json();
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.verified) {
       if (typeof sessionStorage !== 'undefined') {
         sessionStorage.removeItem(`sms_otp_token_${cleanEmail}`);
         sessionStorage.removeItem(`sms_otp_${cleanEmail}`);
@@ -145,36 +111,8 @@ export async function verifyOtp(email: string, code: string): Promise<VerifyOtpR
       return data;
     }
 
-    // Check local session fallback
-    if (typeof sessionStorage !== 'undefined') {
-      const raw = sessionStorage.getItem(`sms_otp_${cleanEmail}`);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.expiresAt > Date.now() && parsed.code === cleanCode) {
-            sessionStorage.removeItem(`sms_otp_token_${cleanEmail}`);
-            sessionStorage.removeItem(`sms_otp_${cleanEmail}`);
-            return { verified: true, message: 'Email verified successfully!' };
-          }
-        } catch {}
-      }
-    }
-
-    const data = await res.json().catch(() => null);
     return data || { verified: false, error: 'Incorrect verification code. Please try again.' };
   } catch (err: any) {
-    if (typeof sessionStorage !== 'undefined') {
-      const raw = sessionStorage.getItem(`sms_otp_${cleanEmail}`);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed.expiresAt > Date.now() && parsed.code === cleanCode) {
-            sessionStorage.removeItem(`sms_otp_${cleanEmail}`);
-            return { verified: true, message: 'Email verified successfully!' };
-          }
-        } catch {}
-      }
-    }
     return {
       verified: false,
       error: err?.message || 'Failed to verify code. Please try again.',
@@ -183,7 +121,7 @@ export async function verifyOtp(email: string, code: string): Promise<VerifyOtpR
 }
 
 /**
- * Tests the Gmail SMTP configuration from Admin Settings
+ * Tests the Gmail SMTP / Brevo / Resend configuration from Admin Settings
  */
 export async function testGmailConfiguration(params: {
   senderEmail?: string;
@@ -198,6 +136,7 @@ export async function testGmailConfiguration(params: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
       },
       body: JSON.stringify(params),
     });

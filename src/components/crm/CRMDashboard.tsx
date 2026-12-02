@@ -40,6 +40,7 @@ import {
 } from './CRMModals';
 import { CRMAgentsModal } from './CRMAgentsModal';
 import { formatDate, getTodayLocalDateStr } from '../../lib/utils';
+import { getStaffAuthHeaders } from '../../lib/authSession';
 import {
   LayoutGrid,
   Table as TableIcon,
@@ -167,10 +168,16 @@ export const CRMDashboard: React.FC<CRMDashboardProps> = ({
 
   // Initial Load + Realtime Subscription
   const loadAllData = async () => {
-    const [leadsRes, settingsRes, agentsRes] = await Promise.all([
+    const [leadsRes, settingsRes, agentsRes, serverSecretsRes] = await Promise.all([
       fetchCRMLeads(),
       getCRMAppSettings(),
       getCRMAgents(),
+      fetch('/api/admin/integration-secrets', {
+        headers: { ...getStaffAuthHeaders() },
+        cache: 'no-store',
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
     ]);
     setLeads(leadsRes.leads);
     setSupabaseReady(leadsRes.supabaseTableReady);
@@ -178,20 +185,25 @@ export const CRMDashboard: React.FC<CRMDashboardProps> = ({
     setLeadSync(settingsRes.lead_sync);
     setMetaSync(settingsRes.meta_sync);
 
-    // Inherit hotel's Gmail App Password if CRM gmail pass is not set separately
-    const fallbackPass =
-      settingsRes.gmail_config.pass ||
-      hotel?.email_verification_config?.gmail_app_password ||
-      '';
-    const fallbackUser =
+    const resolvedUser =
+      serverSecretsRes?.senderEmail ||
       settingsRes.gmail_config.user ||
       hotel?.email_verification_config?.sender_email ||
       'sunmoonsuites@gmail.com';
+    const resolvedSenderName =
+      serverSecretsRes?.senderName ||
+      settingsRes.gmail_config.senderName ||
+      'Sun Moon Suites CRM';
+    const resolvedWorkerUrl =
+      serverSecretsRes?.crmWorkerUrl || settingsRes.gmail_config.workerUrl || '';
 
     setGmailConfig({
       ...settingsRes.gmail_config,
-      user: fallbackUser,
-      pass: fallbackPass,
+      user: resolvedUser,
+      pass: '',
+      workerUrl: resolvedWorkerUrl,
+      workerSecret: '',
+      senderName: resolvedSenderName,
     });
     setTemplates(settingsRes.reply_templates);
     setAgentPerms(settingsRes.crm_permissions);
@@ -1584,7 +1596,11 @@ export const CRMDashboard: React.FC<CRMDashboardProps> = ({
         }}
         onSaveMetaSync={async (cfg) => {
           setMetaSync(cfg);
-          await saveCRMAppSetting('meta_sync', cfg);
+          // Persist only Page ID safely; keep accessToken strictly in memory
+          await saveCRMAppSetting('meta_sync', {
+            pageId: cfg.pageId,
+            lastSyncedAt: cfg.lastSyncedAt,
+          });
         }}
         onTriggerMetaSync={async (pId, token) => {
           setIsSyncing(true);
@@ -1605,12 +1621,33 @@ export const CRMDashboard: React.FC<CRMDashboardProps> = ({
           setGmailConfig(gCfg);
           setTemplates(tplCfg);
           setAgentPerms(permsCfg);
+
+          // Store integration secrets on backend runtime; store only non-secret fields in Supabase app_settings
+          await fetch('/api/admin/integration-secrets', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...getStaffAuthHeaders(),
+            },
+            body: JSON.stringify({
+              senderEmail: gCfg.user,
+              senderName: gCfg.senderName,
+              gmailAppPassword: gCfg.pass,
+              crmWorkerUrl: gCfg.workerUrl,
+              crmWorkerSecret: gCfg.workerSecret,
+            }),
+          }).catch(() => null);
+
           await Promise.all([
-            saveCRMAppSetting('gmail_config', gCfg),
+            saveCRMAppSetting('gmail_config', {
+              user: gCfg.user,
+              workerUrl: gCfg.workerUrl,
+              senderName: gCfg.senderName,
+            }),
             saveCRMAppSetting('reply_templates', tplCfg),
             saveCRMAppSetting('crm_permissions', permsCfg),
           ]);
-          showToast('CRM Settings & Templates saved to Supabase!');
+          showToast('CRM Settings saved! Secrets stored securely on server.');
         }}
       />
 

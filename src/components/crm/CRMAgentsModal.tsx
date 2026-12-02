@@ -58,7 +58,7 @@ export const CRMAgentsModal: React.FC<CRMAgentsModalProps> = ({
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [designation, setDesignation] = useState('Senior Sales Specialist');
-  const [password, setPassword] = useState('agent123');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<CRMAgentRole>('AGENT');
   const [permissions, setPermissions] = useState<CRMUserPermissions>(
@@ -99,7 +99,7 @@ export const CRMAgentsModal: React.FC<CRMAgentsModalProps> = ({
     setEditFullName(agent.full_name);
     setEditPhone(agent.phone || '');
     setEditDesignation(agent.designation || '');
-    setEditPassword(agent.password || '');
+    setEditPassword('');
     setEditRole(agent.role);
     setEditPermissions(agent.permissions || ROLE_PRESET_PERMISSIONS[agent.role]);
     setErrorMessage('');
@@ -110,6 +110,10 @@ export const CRMAgentsModal: React.FC<CRMAgentsModalProps> = ({
     e.preventDefault();
     if (!fullName.trim() || !email.trim()) {
       setErrorMessage('Full name and email address are required.');
+      return;
+    }
+    if (password.trim().length < 6) {
+      setErrorMessage('Please enter a login password of at least 6 characters.');
       return;
     }
 
@@ -124,7 +128,7 @@ export const CRMAgentsModal: React.FC<CRMAgentsModalProps> = ({
         designation: designation.trim() || 'Sales Specialist',
         role,
         permissions,
-        password: password.trim() || 'agent123',
+        password: password.trim(),
         is_active: true,
       });
 
@@ -141,7 +145,7 @@ export const CRMAgentsModal: React.FC<CRMAgentsModalProps> = ({
       setFullName('');
       setEmail('');
       setPhone('');
-      setPassword('agent123');
+      setPassword('');
       setDesignation('Senior Sales Specialist');
       setRole('AGENT');
       setPermissions(ROLE_PRESET_PERMISSIONS.AGENT);
@@ -160,6 +164,10 @@ export const CRMAgentsModal: React.FC<CRMAgentsModalProps> = ({
       setErrorMessage('Full name is required.');
       return;
     }
+    if (editPassword.trim() && editPassword.trim().length < 6) {
+      setErrorMessage('New password must be at least 6 characters.');
+      return;
+    }
 
     setIsSubmitting(true);
     setErrorMessage('');
@@ -173,7 +181,7 @@ export const CRMAgentsModal: React.FC<CRMAgentsModalProps> = ({
         designation: editDesignation.trim(),
         role: editRole,
         permissions: editPermissions,
-        password: editPassword.trim() || editingAgent.password || 'agent123',
+        password: editPassword.trim() || undefined,
         is_active: editingAgent.is_active,
       });
 
@@ -641,7 +649,7 @@ export const CRMAgentsModal: React.FC<CRMAgentsModalProps> = ({
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters (e.g. agent123)"
+                    placeholder="Minimum 6 characters"
                     className="w-full pl-3 pr-10 py-2 border border-stone-300 rounded-xl font-mono focus:outline-none focus:border-[#C8A45D]"
                   />
                   <button

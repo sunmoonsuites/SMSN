@@ -7,6 +7,7 @@ import {
   buildYanoljaBookingUrl,
   DEFAULT_BOOKING_ENGINE_CONFIG,
 } from './services/hotelService';
+import { getStaffToken } from './lib/authSession';
 
 // Website Components (Imported directly to prevent dynamic chunk fetch errors and layout shift)
 import { Navbar } from './components/website/Navbar';
@@ -87,18 +88,8 @@ export function MainApp() {
   const [hotel, setHotel] = useState<Hotel | null>(() => getInitialHotelFast());
   const [isLoadingHotel, setIsLoadingHotel] = useState(false);
 
-  // Authentication State — initialized from saved session if valid
-  const [currentUser, setCurrentUser] = useState<StaffUser | null>(() => {
-    try {
-      const raw =
-        localStorage.getItem('pms_staff_user') || sessionStorage.getItem('pms_staff_user');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.id && parsed.email) return parsed;
-      }
-    } catch {}
-    return null;
-  });
+  // Authentication State — kept strictly in server-signed memory session
+  const [currentUser, setCurrentUser] = useState<StaffUser | null>(null);
 
   // Admin Tab State
   const [adminTab, setAdminTab] = useState<AdminTab>('dashboard');
@@ -119,6 +110,44 @@ export function MainApp() {
 
   useEffect(() => {
     loadHotelData();
+
+    // Restore authenticated staff session strictly via signed server session or Supabase Auth JWT exchange
+    (async () => {
+      try {
+        try {
+          localStorage.removeItem('pms_staff_user');
+          sessionStorage.removeItem('pms_staff_user');
+        } catch {}
+
+        const token = getStaffToken();
+        if (token) {
+          const resp = await fetch('/api/staff/session', {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: 'no-store',
+          });
+          if (resp.ok) {
+            const payload = await resp.json().catch(() => null);
+            if (payload?.authenticated && payload?.user) {
+              setCurrentUser(payload.user);
+              return;
+            }
+          }
+        }
+
+        const { getSupabase } = await import('./lib/supabase');
+        const sb = getSupabase();
+        const { data } = (await sb?.auth.getSession()) || { data: { session: null } };
+        if (data?.session?.access_token) {
+          const { exchangeSupabaseTokenForStaffSession } = await import('./services/staffService');
+          const exchanged = await exchangeSupabaseTokenForStaffSession(data.session.access_token);
+          if (exchanged.success && exchanged.user) {
+            setCurrentUser(exchanged.user);
+          }
+        }
+      } catch {
+        // Require fresh login
+      }
+    })();
 
     const handleDataUpdated = () => {
       loadHotelData();
@@ -271,9 +300,6 @@ export function MainApp() {
 
   const handleAuthenticated = (user: StaffUser) => {
     setCurrentUser(user);
-    try {
-      localStorage.setItem('pms_staff_user', JSON.stringify(user));
-    } catch {}
   };
 
   const handleLogout = async () => {

@@ -4,6 +4,8 @@ import {
   signInStaff,
   requestStaffPasswordReset,
   completeStaffPasswordReset,
+  getStaffSetupStatus,
+  claimInitialAdminAccount,
 } from '../../services/staffService';
 import { getSupabase } from '../../lib/supabase';
 import {
@@ -30,7 +32,7 @@ export interface CRMLoginScreenProps {
   onNavigateToPMS: () => void;
 }
 
-type AuthScreenMode = 'login' | 'forgot' | 'recovery';
+type AuthScreenMode = 'login' | 'setup' | 'forgot' | 'recovery';
 
 export const CRMLoginScreen: React.FC<CRMLoginScreenProps> = ({
   hotel,
@@ -39,6 +41,8 @@ export const CRMLoginScreen: React.FC<CRMLoginScreenProps> = ({
   onNavigateToPMS,
 }) => {
   const [mode, setMode] = useState<AuthScreenMode>('login');
+  const [setupInitialized, setSetupInitialized] = useState(true);
+  const [fullName, setFullName] = useState('Property Administrator');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -51,6 +55,16 @@ export const CRMLoginScreen: React.FC<CRMLoginScreenProps> = ({
   const [sentViaSupabase, setSentViaSupabase] = useState(false);
 
   const hotelId = hotel?.id || 'default-hotel-id';
+
+  useEffect(() => {
+    getStaffSetupStatus().then((status) => {
+      setSetupInitialized(status.initialized);
+      if (!status.initialized) {
+        setEmail((prev) => prev || hotel?.email || 'sunmoonsuites@gmail.com');
+        setMode((prev) => (prev === 'recovery' ? prev : 'setup'));
+      }
+    });
+  }, [hotel?.email]);
 
   // Listen for Supabase PASSWORD_RECOVERY event or URL recovery parameters
   useEffect(() => {
@@ -201,10 +215,41 @@ export const CRMLoginScreen: React.FC<CRMLoginScreenProps> = ({
     }
   };
 
-  const fillQuickCredentials = (fillEmail: string, fillPass: string) => {
-    setEmail(fillEmail);
-    setPassword(fillPass);
+  const handleSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !fullName.trim()) {
+      setErrorMessage('Please enter your name and staff email address.');
+      return;
+    }
+    if (newPassword.trim().length < 8) {
+      setErrorMessage('Please choose an Admin password of at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setErrorMessage('Passwords do not match. Please re-enter.');
+      return;
+    }
+
+    setIsLoading(true);
     setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      const res = await claimInitialAdminAccount({
+        email: email.trim(),
+        fullName: fullName.trim(),
+        password: newPassword.trim(),
+      });
+      if (res.success && res.user) {
+        setSetupInitialized(true);
+        onAuthenticated(res.user);
+      } else {
+        setErrorMessage(res.error || 'Could not initialize Super Admin access.');
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Setup failed. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -255,11 +300,13 @@ export const CRMLoginScreen: React.FC<CRMLoginScreenProps> = ({
             </div>
             <h1 className="font-serif font-bold text-xl sm:text-2xl text-[#C8A45D] tracking-wide">
               {mode === 'login' && 'Luxury CRM Portal Login'}
+              {mode === 'setup' && 'Initialize Super Admin Access'}
               {mode === 'forgot' && 'Reset Staff CRM Password'}
               {mode === 'recovery' && 'Set New CRM Password'}
             </h1>
             <p className="text-xs text-slate-400 mt-1">
               {mode === 'login' && 'Authorized Sales &amp; Reservations Desk Access Only'}
+              {mode === 'setup' && 'First-time setup: create a strong password for your CRM & PMS admin account'}
               {mode === 'forgot' && 'Request a secure password reset link via Supabase Auth'}
               {mode === 'recovery' && 'Enter and confirm your new CRM access password'}
             </p>
@@ -354,28 +401,117 @@ export const CRMLoginScreen: React.FC<CRMLoginScreenProps> = ({
                   </div>
                 </form>
 
-                {/* Quick Autofill Helper for Testing */}
-                <div className="p-3 bg-slate-900/90 border border-slate-800 rounded-xl text-[11px] text-slate-400 space-y-2">
+                {/* Security Notice (No Hardcoded Credentials) */}
+                <div className="p-3 bg-slate-900/90 border border-slate-800 rounded-xl text-[11px] text-slate-400 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-slate-300 flex items-center gap-1.5">
                       <Shield className="w-3.5 h-3.5 text-[#C8A45D]" />
-                      Default Admin Credentials
+                      Authorized Staff Access Only
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        fillQuickCredentials('sunmoonsuites@gmail.com', 'admin123')
-                      }
-                      className="text-[#C8A45D] hover:underline font-bold cursor-pointer"
-                    >
-                      Auto-Fill
-                    </button>
+                    {!setupInitialized && (
+                      <button
+                        type="button"
+                        onClick={() => switchMode('setup')}
+                        className="text-[#C8A45D] hover:underline font-bold cursor-pointer"
+                      >
+                        First-Time Setup
+                      </button>
+                    )}
                   </div>
-                  <div className="text-[10px] text-slate-400 font-mono">
-                    User: sunmoonsuites@gmail.com &bull; Pass: admin123
-                  </div>
+                  <p className="text-[10px] text-slate-400">
+                    Sign in with your assigned CRM agent or administrator account.
+                  </p>
                 </div>
               </>
+            )}
+
+            {/* MODE 1B: FIRST-TIME SUPER ADMIN SETUP */}
+            {mode === 'setup' && (
+              <form onSubmit={handleSetupSubmit} className="space-y-4" autoComplete="off">
+                <div className="p-3 bg-amber-950/50 border border-[#C8A45D]/40 text-amber-200 rounded-xl text-[11px]">
+                  Create your initial Super Admin password to secure the CRM and PMS portals.
+                </div>
+
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-slate-300 mb-1.5 text-[11px]">
+                    Admin Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Property Administrator"
+                    className="w-full px-3.5 py-2.5 text-sm bg-slate-900 border border-slate-700 text-white rounded-xl focus:outline-none focus:border-[#C8A45D]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-slate-300 mb-1.5 text-[11px]">
+                    Super Admin Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="sunmoonsuites@gmail.com"
+                    className="w-full px-3.5 py-2.5 text-sm bg-slate-900 border border-slate-700 text-white rounded-xl focus:outline-none focus:border-[#C8A45D]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-slate-300 mb-1.5 text-[11px]">
+                    Create Password (Min 8 Characters)
+                  </label>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="At least 8 characters"
+                    className="w-full px-3.5 py-2.5 text-sm bg-slate-900 border border-slate-700 text-white rounded-xl focus:outline-none focus:border-[#C8A45D] font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-slate-300 mb-1.5 text-[11px]">
+                    Confirm Password
+                  </label>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter password"
+                    className="w-full px-3.5 py-2.5 text-sm bg-slate-900 border border-slate-700 text-white rounded-xl focus:outline-none focus:border-[#C8A45D] font-mono"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full py-3 bg-[#C8A45D] hover:bg-[#b59049] text-slate-950 font-bold uppercase tracking-wider text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  <span>{isLoading ? 'Configuring...' : 'Create Super Admin Password'}</span>
+                </button>
+
+                <div className="pt-2 border-t border-slate-800 text-center">
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="inline-flex items-center gap-1.5 text-xs text-[#C8A45D] hover:underline font-semibold cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Already configured? Sign In</span>
+                  </button>
+                </div>
+              </form>
             )}
 
             {/* MODE 2: FORGOT PASSWORD */}

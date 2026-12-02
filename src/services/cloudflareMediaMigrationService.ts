@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { getStaffAuthHeaders } from '../lib/authSession';
 import { GalleryItem } from '../types';
 import { getGalleryItems, getStoredGallery } from './galleryService';
 import { getHotel, updateHotel } from './hotelService';
@@ -189,7 +190,10 @@ export async function execute1ClickCloudflareMigration(
       // Call server endpoint to download, compress & save into public/assets/mirrored
       const res = await fetch('/api/media/mirror-to-cloudflare', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getStaffAuthHeaders(),
+        },
         body: JSON.stringify({
           imageUrl: item.currentUrl,
           customName: item.title,

@@ -1,6 +1,7 @@
 import { getSupabase } from '../lib/supabase';
 import { GalleryItem, RoomCategory } from '../types';
 import { logAction } from './auditService';
+import { getStaffAuthHeaders } from '../lib/authSession';
 import { isValidUuid, resolveSupabaseHotelId } from './hotelService';
 import { resolveZeroEgressImageUrl } from '../lib/mediaUtils';
 
@@ -643,7 +644,10 @@ export async function aiOptimizeAllGalleryCaptions(
     try {
       const response = await fetch('/api/gallery/ai-seo-optimize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getStaffAuthHeaders(),
+        },
         body: JSON.stringify({
           hotelName,
           address,

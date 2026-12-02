@@ -36,6 +36,7 @@ export const StaffManagementView: React.FC<StaffManagementViewProps> = ({
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<StaffRole>('FRONT DESK');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState('');
 
   // Change Password Modal
   const [passwordModalUser, setPasswordModalUser] = useState<StaffUser | null>(null);
@@ -74,14 +75,19 @@ export const StaffManagementView: React.FC<StaffManagementViewProps> = ({
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim() || !email.trim()) return;
+    if (password.trim().length < 6) {
+      setFormError('Password must be at least 6 characters long.');
+      return;
+    }
     setIsSubmitting(true);
+    setFormError('');
 
     const res = await createStaffUser({
       hotel_id: hotel?.id || 'default-hotel-id',
       email: email.trim(),
       full_name: fullName.trim(),
       phone: phone.trim() || undefined,
-      password: password.trim() || 'staff123',
+      password: password.trim(),
       role,
       is_active: true,
     });
@@ -94,16 +100,23 @@ export const StaffManagementView: React.FC<StaffManagementViewProps> = ({
       setEmail('');
       setPhone('');
       setPassword('');
+      setFormError('');
       loadStaff();
+    } else {
+      setFormError(res.error || 'Could not create staff account.');
     }
   };
 
   const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!passwordModalUser || !newPassword.trim()) return;
-    await updateStaffUser(passwordModalUser.id, hotel?.id || 'default-hotel-id', {
+    if (!passwordModalUser || newPassword.trim().length < 6) return;
+    const res = await updateStaffUser(passwordModalUser.id, hotel?.id || 'default-hotel-id', {
       password: newPassword.trim(),
     });
+    if (!res.success) {
+      setPasswordSavedMsg(res.error || 'Failed to update password.');
+      return;
+    }
     setPasswordSavedMsg(`Password updated for ${passwordModalUser.full_name}`);
     setTimeout(() => {
       setPasswordSavedMsg('');
@@ -277,6 +290,11 @@ export const StaffManagementView: React.FC<StaffManagementViewProps> = ({
         maxWidth="md"
       >
         <form onSubmit={handleCreateSubmit} className="space-y-4">
+          {formError && (
+            <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-lg">
+              {formError}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-stone-700 mb-1">
               Full Name *
@@ -307,13 +325,13 @@ export const StaffManagementView: React.FC<StaffManagementViewProps> = ({
 
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-stone-700 mb-1">
-              Login Password *
+              Login Password (Min 6 Characters) *
             </label>
             <input
               type="password"
               required
-              minLength={4}
-              placeholder="Enter login password"
+              minLength={6}
+              placeholder="Minimum 6 characters"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg font-mono"
@@ -386,13 +404,13 @@ export const StaffManagementView: React.FC<StaffManagementViewProps> = ({
             <>
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-stone-700 mb-1">
-                  New Password *
+                  New Password (Min 6 Characters) *
                 </label>
                 <input
                   type="password"
                   required
-                  minLength={4}
-                  placeholder="Enter new password"
+                  minLength={6}
+                  placeholder="Minimum 6 characters"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg font-mono"

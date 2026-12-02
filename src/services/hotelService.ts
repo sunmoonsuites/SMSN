@@ -19,6 +19,7 @@ import {
 import { logAction } from './auditService';
 import { getCleanHotelPhone, getCleanHotelWhatsApp, DEFAULT_GST_SLABS } from '../lib/utils';
 import { resolveZeroEgressImageUrl } from '../lib/mediaUtils';
+import { getStaffAuthHeaders } from '../lib/authSession';
 
 // Local storage key used strictly as a fast initial-render cache mirrored from Supabase
 export const LOCAL_STORAGE_HOTEL_KEY = 'pms_dynamic_website_config';
@@ -191,11 +192,12 @@ export function normalizeEmailVerificationConfig(
     ...raw,
     is_enabled: raw.is_enabled !== false,
     sender_email: raw.sender_email?.trim() || DEFAULT_EMAIL_VERIFICATION_CONFIG.sender_email,
-    gmail_app_password: raw.gmail_app_password?.trim() || '',
+    // Secrets live strictly on server; never populate or persist in browser/public tables
+    gmail_app_password: '',
     sender_name: raw.sender_name?.trim() || DEFAULT_EMAIL_VERIFICATION_CONFIG.sender_name,
     google_client_id: raw.google_client_id?.trim() || '',
-    brevo_api_key: raw.brevo_api_key?.trim() || '',
-    resend_api_key: raw.resend_api_key?.trim() || '',
+    brevo_api_key: '',
+    resend_api_key: '',
   };
 }
 
@@ -240,6 +242,8 @@ export function normalizeBookingEngineConfig(
     ...DEFAULT_BOOKING_ENGINE_CONFIG,
     ...(fallbackConfig || {}),
     ...(raw || {}),
+    yanolja_api_key: '',
+    razorpay_key_secret: '',
     is_enabled: isLegacyBuiltin ? true : raw?.is_enabled !== false,
     mode: isLegacyBuiltin ? 'yanolja_link_inbuilt' : (raw?.mode || 'yanolja_link_inbuilt'),
     prepaid_discount_enabled: raw?.prepaid_discount_enabled !== false,
@@ -447,11 +451,28 @@ export const DEFAULT_SETTINGS: Partial<HotelSettings> = {
   faq_items: DEFAULT_FAQ_ITEMS,
 };
 
+function sanitizeHotelSecrets(config: Partial<Hotel>): Partial<Hotel> {
+  return {
+    ...config,
+    ...(config.email_verification_config
+      ? { email_verification_config: normalizeEmailVerificationConfig(config.email_verification_config) }
+      : {}),
+    ...(config.booking_engine_config
+      ? {
+          booking_engine_config: normalizeBookingEngineConfig(
+            config.booking_engine_config,
+            config.booking_rules
+          ),
+        }
+      : {}),
+  };
+}
+
 export function getStoredLocalConfig(): Partial<Hotel> {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_HOTEL_KEY);
     if (raw) {
-      return JSON.parse(raw);
+      return sanitizeHotelSecrets(JSON.parse(raw));
     }
   } catch (e) {
     console.warn('Error reading from localStorage:', e);
@@ -461,7 +482,7 @@ export function getStoredLocalConfig(): Partial<Hotel> {
 
 export function saveStoredLocalConfig(config: Partial<Hotel>): void {
   try {
-    localStorage.setItem(LOCAL_STORAGE_HOTEL_KEY, JSON.stringify(config));
+    localStorage.setItem(LOCAL_STORAGE_HOTEL_KEY, JSON.stringify(sanitizeHotelSecrets(config)));
   } catch (e) {
     console.warn('Error saving to localStorage:', e);
   }
@@ -495,34 +516,38 @@ const VALID_SUPABASE_HOTEL_COLUMNS = [
  * (`public.hotels` has full public SELECT & UPDATE permissions in Supabase).
  */
 function encodeCmsPayloadForHotelsTable(config: Partial<Hotel>): string {
+  const safeConfig = sanitizeHotelSecrets(config);
   const cmsObject = {
-    plus_code: config.plus_code || DEFAULT_HOTEL_INFO.plus_code || 'H9FW+8F',
-    hero_config: config.hero_config || DEFAULT_HERO_CONFIG,
+    plus_code: safeConfig.plus_code || DEFAULT_HOTEL_INFO.plus_code || 'H9FW+8F',
+    hero_config: safeConfig.hero_config || DEFAULT_HERO_CONFIG,
     amenities_list:
-      config.amenities_list && config.amenities_list.length > 0
-        ? config.amenities_list
+      safeConfig.amenities_list && safeConfig.amenities_list.length > 0
+        ? safeConfig.amenities_list
         : DEFAULT_AMENITIES_LIST,
     landmarks_list:
-      config.landmarks_list && config.landmarks_list.length > 0
-        ? config.landmarks_list
+      safeConfig.landmarks_list && safeConfig.landmarks_list.length > 0
+        ? safeConfig.landmarks_list
         : DEFAULT_LANDMARKS_LIST,
-    banquet_config: config.banquet_config || DEFAULT_BANQUET_CONFIG,
-    insights_config: config.insights_config || DEFAULT_INSIGHTS_CONFIG,
-    inaugural_offer: config.inaugural_offer || DEFAULT_INAUGURAL_OFFER_CONFIG,
+    banquet_config: safeConfig.banquet_config || DEFAULT_BANQUET_CONFIG,
+    insights_config: safeConfig.insights_config || DEFAULT_INSIGHTS_CONFIG,
+    inaugural_offer: safeConfig.inaugural_offer || DEFAULT_INAUGURAL_OFFER_CONFIG,
     email_verification_config:
-      config.email_verification_config || DEFAULT_EMAIL_VERIFICATION_CONFIG,
-    booking_engine_config: config.booking_engine_config || DEFAULT_BOOKING_ENGINE_CONFIG,
-    booking_rules: config.booking_rules || (config as any)?.booking_rules || {
-      gst_slabs: config.booking_engine_config?.gst_slabs,
+      normalizeEmailVerificationConfig(safeConfig.email_verification_config),
+    booking_engine_config: normalizeBookingEngineConfig(
+      safeConfig.booking_engine_config,
+      safeConfig.booking_rules
+    ),
+    booking_rules: safeConfig.booking_rules || (safeConfig as any)?.booking_rules || {
+      gst_slabs: safeConfig.booking_engine_config?.gst_slabs,
     },
     cancellation_policy:
-      config.cancellation_policy || DEFAULT_HOTEL_INFO.cancellation_policy || '',
+      safeConfig.cancellation_policy || DEFAULT_HOTEL_INFO.cancellation_policy || '',
     terms_and_conditions:
-      config.terms_and_conditions || DEFAULT_HOTEL_INFO.terms_and_conditions || '',
-    privacy_policy: config.privacy_policy || DEFAULT_HOTEL_INFO.privacy_policy || '',
-    social_links: config.social_links || DEFAULT_SOCIAL_LINKS,
+      safeConfig.terms_and_conditions || DEFAULT_HOTEL_INFO.terms_and_conditions || '',
+    privacy_policy: safeConfig.privacy_policy || DEFAULT_HOTEL_INFO.privacy_policy || '',
+    social_links: safeConfig.social_links || DEFAULT_SOCIAL_LINKS,
     faq_items:
-      config.faq_items && config.faq_items.length > 0 ? config.faq_items : DEFAULT_FAQ_ITEMS,
+      safeConfig.faq_items && safeConfig.faq_items.length > 0 ? safeConfig.faq_items : DEFAULT_FAQ_ITEMS,
     updated_at: new Date().toISOString(),
   };
   return `${CMS_JSON_PREFIX}${JSON.stringify(cmsObject)}`;
@@ -710,15 +735,31 @@ async function persistFullHotelConfigToSupabase(
           insights_config: config.insights_config || DEFAULT_INSIGHTS_CONFIG,
           inaugural_offer: config.inaugural_offer || DEFAULT_INAUGURAL_OFFER_CONFIG,
           email_verification_config:
-            config.email_verification_config || DEFAULT_EMAIL_VERIFICATION_CONFIG,
+            normalizeEmailVerificationConfig(config.email_verification_config),
           booking_engine_config:
-            config.booking_engine_config || DEFAULT_BOOKING_ENGINE_CONFIG,
+            normalizeBookingEngineConfig(config.booking_engine_config, config.booking_rules),
         },
       };
 
       await supabase.from('hotel_settings').upsert(settingsPayload, { onConflict: 'hotel_id' });
+
+      if (hotelUpdateErr) {
+        const srvResp = await fetch('/api/admin/hotel-config', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getStaffAuthHeaders(),
+          },
+          body: JSON.stringify({
+            hotelId: targetHotelId,
+            hotelUpdates: safeHotelRowUpdates,
+            settingsPayload,
+          }),
+        }).catch(() => null);
+        return Boolean(srvResp?.ok);
+      }
     } catch {
-      // Ignore if hotel_settings RLS restricts anon update; public.hotels already stored it
+      // Ignore if hotel_settings RLS restricts anon update
     }
 
     return !hotelUpdateErr;
@@ -1013,13 +1054,19 @@ export async function resetHotelToDefaults(hotelId?: string): Promise<Hotel> {
 }
 
 export function exportHotelConfigJson(): string {
-  const current = getStoredLocalConfig();
-  const exportData = {
+  const current = sanitizeHotelSecrets(getStoredLocalConfig());
+  const exportData = sanitizeHotelSecrets({
     ...DEFAULT_HOTEL_INFO,
     ...current,
-    exported_at: new Date().toISOString(),
-  };
-  return JSON.stringify(exportData, null, 2);
+  });
+  return JSON.stringify(
+    {
+      ...exportData,
+      exported_at: new Date().toISOString(),
+    },
+    null,
+    2
+  );
 }
 
 export async function importHotelConfigJson(

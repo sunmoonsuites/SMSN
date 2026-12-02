@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { getStaffAuthHeaders } from '../lib/authSession';
 
 export const HOTEL_MEDIA_BUCKET = 'hotel-media';
 
@@ -101,7 +102,10 @@ export async function uploadImageToCloudflare(
             // Also attempt background mirroring if available
             fetch('/api/media/mirror-to-cloudflare', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                ...getStaffAuthHeaders(),
+              },
               body: JSON.stringify({
                 imageUrl: publicUrlData.publicUrl,
                 customName: cleanTitle,
@@ -126,7 +130,10 @@ export async function uploadImageToCloudflare(
     try {
       const res = await fetch('/api/media/mirror-to-cloudflare', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getStaffAuthHeaders(),
+        },
         body: JSON.stringify({
           imageUrl: dataUrl,
           customName: cleanTitle,

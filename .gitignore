@@ -8,4 +8,6 @@ coverage/
 !.env.example
 bun.lock
 bun.lockb
+.staff_auth_hashes.json
+.integration_secrets.enc.json
 

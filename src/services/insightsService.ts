@@ -490,9 +490,13 @@ export async function uploadInsightCoverImage(file: File): Promise<string> {
 
   // Save directly to Cloudflare Pages Assets (/assets/mirrored)
   try {
+    const { getStaffAuthHeaders } = await import('../lib/authSession');
     const res = await fetch('/api/media/mirror-to-cloudflare', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
       body: JSON.stringify({
         imageUrl: compressedBlobAndDataUrl.dataUrl,
         customName: file.name.replace(/\.[^/.]+$/, '').replace(/[-_]+/g, ' '),

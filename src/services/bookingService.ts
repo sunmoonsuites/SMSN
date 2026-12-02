@@ -529,6 +529,7 @@ export interface CreateBookingParams {
   paymentStatus?: 'Pending' | 'Partial' | 'Paid';
   paidAmount?: number;
   paymentReference?: string;
+  paymentProofToken?: string;
 }
 
 async function syncBookingToYanoljaApi(
@@ -575,6 +576,7 @@ async function syncBookingToYanoljaApi(
           paidAmount: params.paidAmount ?? 0,
           paymentStatus: params.paymentStatus || 'Pending',
           paymentReference: params.paymentReference || '',
+          paymentProofToken: params.paymentProofToken || '',
           promoCode: params.promoCode || '',
           bookingReference: bookingRef,
         }),

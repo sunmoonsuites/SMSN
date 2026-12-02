@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { getStaffAuthHeaders, getStaffToken } from '../lib/authSession';
 
 export type PMSNotificationType = 'checkin' | 'enquiry' | 'maintenance';
 
@@ -74,6 +75,7 @@ const processedToastIds = new Set<string>(SEED_NOTIFICATIONS.map((n) => n.id));
 let notificationsCache: PMSNotification[] = loadFromStorage();
 let broadcastChannel: BroadcastChannel | null = null;
 let sseSource: EventSource | null = null;
+let activeSseToken: string | null = null;
 let supabaseChannelInitialised = false;
 
 function loadFromStorage(): PMSNotification[] {
@@ -275,7 +277,10 @@ export async function markNotificationRead(id: string): Promise<void> {
     if (broadcastChannel) {
       broadcastChannel.postMessage({ type: 'notification:read', payload: { id } });
     }
-    await fetch(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' });
+    await fetch(`/api/notifications/${encodeURIComponent(id)}/read`, {
+      method: 'PATCH',
+      headers: getStaffAuthHeaders(),
+    });
   } catch {
     // Handled locally
   }
@@ -290,7 +295,10 @@ export async function markAllNotificationsRead(): Promise<void> {
     if (broadcastChannel) {
       broadcastChannel.postMessage({ type: 'notifications:read-all' });
     }
-    await fetch('/api/notifications/read-all', { method: 'POST' });
+    await fetch('/api/notifications/read-all', {
+      method: 'POST',
+      headers: getStaffAuthHeaders(),
+    });
   } catch {
     // Handled locally
   }
@@ -305,7 +313,10 @@ export async function clearAllNotifications(): Promise<void> {
     if (broadcastChannel) {
       broadcastChannel.postMessage({ type: 'notifications:cleared' });
     }
-    await fetch('/api/notifications', { method: 'DELETE' });
+    await fetch('/api/notifications', {
+      method: 'DELETE',
+      headers: getStaffAuthHeaders(),
+    });
   } catch {
     // Handled locally
   }
@@ -344,10 +355,18 @@ function initRealtimeTransports(): void {
     }
   }
 
-  // 2. Server-Sent Events (SSE) stream from Express backend
-  if (!sseSource && 'EventSource' in window) {
+  // 2. Server-Sent Events (SSE) stream from backend (requires active staff Bearer token)
+  const staffToken = getStaffToken();
+  if (sseSource && activeSseToken !== staffToken) {
+    sseSource.close();
+    sseSource = null;
+    activeSseToken = null;
+  }
+
+  if (!sseSource && staffToken && 'EventSource' in window) {
     try {
-      sseSource = new EventSource('/api/notifications/stream');
+      activeSseToken = staffToken;
+      sseSource = new EventSource(`/api/notifications/stream?token=${encodeURIComponent(staffToken)}`);
 
       sseSource.addEventListener('notifications:init', (e: MessageEvent) => {
         try {

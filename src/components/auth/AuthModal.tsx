@@ -5,6 +5,8 @@ import {
   signInStaff,
   requestStaffPasswordReset,
   completeStaffPasswordReset,
+  getStaffSetupStatus,
+  claimInitialAdminAccount,
 } from '../../services/staffService';
 import { getSupabase } from '../../lib/supabase';
 import {
@@ -34,7 +36,7 @@ interface PMSLoginScreenProps {
   onReturnToWebsite: () => void;
 }
 
-type AuthScreenMode = 'login' | 'forgot' | 'recovery';
+type AuthScreenMode = 'login' | 'setup' | 'forgot' | 'recovery';
 
 export const PMSLoginScreen: React.FC<PMSLoginScreenProps> = ({
   hotel,
@@ -42,6 +44,8 @@ export const PMSLoginScreen: React.FC<PMSLoginScreenProps> = ({
   onReturnToWebsite,
 }) => {
   const [mode, setMode] = useState<AuthScreenMode>('login');
+  const [setupInitialized, setSetupInitialized] = useState(true);
+  const [fullName, setFullName] = useState('Property Administrator');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -54,6 +58,16 @@ export const PMSLoginScreen: React.FC<PMSLoginScreenProps> = ({
   const [sentViaSupabase, setSentViaSupabase] = useState(false);
 
   const hotelId = hotel?.id || 'default-hotel-id';
+
+  useEffect(() => {
+    getStaffSetupStatus().then((status) => {
+      setSetupInitialized(status.initialized);
+      if (!status.initialized) {
+        setEmail((prev) => prev || hotel?.email || 'sunmoonsuites@gmail.com');
+        setMode((prev) => (prev === 'recovery' ? prev : 'setup'));
+      }
+    });
+  }, [hotel?.email]);
 
   // Listen for Supabase PASSWORD_RECOVERY event or URL recovery parameters
   useEffect(() => {
@@ -218,6 +232,44 @@ export const PMSLoginScreen: React.FC<PMSLoginScreenProps> = ({
     }
   };
 
+  const handleSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !fullName.trim()) {
+      setErrorMessage('Please enter your name and work email address.');
+      return;
+    }
+    if (newPassword.trim().length < 8) {
+      setErrorMessage('Please set an Admin password of at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setErrorMessage('Password and confirmation password do not match.');
+      return;
+    }
+
+    setIsLoading(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+
+    try {
+      const res = await claimInitialAdminAccount({
+        email: email.trim(),
+        fullName: fullName.trim(),
+        password: newPassword.trim(),
+      });
+      if (res.success && res.user) {
+        setSetupInitialized(true);
+        onAuthenticated(res.user);
+      } else {
+        setErrorMessage(res.error || 'Could not initialize Super Admin account.');
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Setup failed. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   return (
     <div className="min-h-screen flex items-center justify-center bg-stone-950 px-4 py-12">
       <div className="max-w-md w-full bg-white rounded-2xl shadow-2xl border border-stone-200 overflow-hidden">
@@ -228,12 +280,15 @@ export const PMSLoginScreen: React.FC<PMSLoginScreenProps> = ({
           </div>
           <h1 className="font-serif font-bold text-2xl text-white">
             {mode === 'login' && 'Staff PMS Portal Login'}
+            {mode === 'setup' && 'Initialize Super Admin Access'}
             {mode === 'forgot' && 'Forgot Staff Password'}
             {mode === 'recovery' && 'Set New Staff Password'}
           </h1>
           <p className="text-xs text-stone-400 mt-1">
             {mode === 'login' &&
               `${hotel?.name || 'Sun Moon Suites'} • ${hotel?.city || 'Noida'}`}
+            {mode === 'setup' &&
+              'First-time setup: create a strong password for your property owner account'}
             {mode === 'forgot' &&
               'Request a secure password reset link via Supabase Auth'}
             {mode === 'recovery' &&
@@ -330,28 +385,134 @@ export const PMSLoginScreen: React.FC<PMSLoginScreenProps> = ({
                 </div>
               </form>
 
-              {/* Default Login Info Box */}
-              <div className="p-3.5 bg-stone-50 border border-stone-200 rounded-xl text-[11px] text-stone-600 space-y-1">
-                <div className="font-bold text-stone-800 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Authorized Staff Access Only</span>
+              {/* Security Notice (No Hardcoded Credentials) */}
+              <div className="p-3.5 bg-stone-50 border border-stone-200 rounded-xl text-[11px] text-stone-600 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-stone-800 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Authorized Staff Access Only</span>
+                  </div>
+                  {!setupInitialized && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode('setup')}
+                      className="text-amber-800 hover:underline font-bold cursor-pointer"
+                    >
+                      First-Time Setup
+                    </button>
+                  )}
                 </div>
                 <p className="text-stone-500">
-                  Default Super Admin:{' '}
-                  <span className="font-mono font-semibold text-stone-800">
-                    sunmoonsuites@gmail.com
-                  </span>{' '}
-                  (or{' '}
-                  <span className="font-mono font-semibold text-stone-800">
-                    admin@sunmoonsuites.in
-                  </span>
-                  ) &bull; Password:{' '}
-                  <span className="font-mono font-semibold text-stone-800">
-                    admin123
-                  </span>
+                  Sign in with your assigned staff email and password, or use Forgot Password to recover access.
                 </p>
               </div>
             </>
+          )}
+
+          {/* MODE 1B: FIRST-TIME SUPER ADMIN SETUP */}
+          {mode === 'setup' && (
+            <form onSubmit={handleSetupSubmit} className="space-y-4" autoComplete="off">
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900">
+                Set your initial Super Admin password once to unlock the PMS and CRM portals.
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-stone-700 mb-1.5">
+                  Owner / Admin Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Property Administrator"
+                  className="w-full px-3.5 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-stone-700 mb-1.5">
+                  Super Admin Email
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-stone-400 absolute left-3.5 top-3" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="sunmoonsuites@gmail.com"
+                    className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-700"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-stone-700 mb-1.5">
+                  Create Password (Min 8 Characters)
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-stone-400 absolute left-3.5 top-3" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="At least 8 characters"
+                    className="w-full pl-10 pr-10 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-700 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3 top-2.5 text-stone-400 hover:text-stone-700 cursor-pointer p-0.5"
+                    tabIndex={-1}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-stone-700 mb-1.5">
+                  Confirm Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-stone-400 absolute left-3.5 top-3" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter password"
+                    className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-700 font-mono"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full py-3 bg-amber-800 hover:bg-amber-900 disabled:opacity-50 text-white font-semibold uppercase tracking-wider text-xs rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{isLoading ? 'Configuring Admin Access...' : 'Create Super Admin Password'}</span>
+              </button>
+
+              <div className="pt-2 border-t border-stone-200 text-center">
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="inline-flex items-center gap-1.5 text-xs text-stone-600 hover:text-stone-900 font-semibold cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Already have an account? Sign In</span>
+                </button>
+              </div>
+            </form>
           )}
 
           {/* MODE 2: FORGOT PASSWORD (REQUEST SUPABASE AUTH RESET LINK) */}
