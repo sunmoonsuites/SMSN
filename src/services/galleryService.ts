@@ -61,54 +61,80 @@ function saveStoredGallery(items: GalleryItem[]): void {
   }
 }
 
+let cachedGalleryItems: GalleryItem[] | null = null;
+let cachedGalleryAt = 0;
+let inFlightGalleryPromise: Promise<GalleryItem[]> | null = null;
+
+function invalidateGalleryCache() {
+  cachedGalleryItems = null;
+  cachedGalleryAt = 0;
+}
+
 export async function getGalleryItems(hotelId: string): Promise<GalleryItem[]> {
+  if (cachedGalleryItems && Date.now() - cachedGalleryAt < 30_000) {
+    return cachedGalleryItems;
+  }
+  if (inFlightGalleryPromise) {
+    return inFlightGalleryPromise;
+  }
+
   const localItems = getStoredGallery();
   const supabase = getSupabase();
 
   if (supabase) {
-    try {
-      const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
-      if (resolvedHotelId) {
-        const { data, error } = await supabase
-          .from('gallery')
-          .select('*')
-          .eq('hotel_id', resolvedHotelId)
-          .order('sort_order', { ascending: true })
-          .order('created_at', { ascending: false });
+    inFlightGalleryPromise = (async () => {
+      try {
+        const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
+        if (resolvedHotelId) {
+          const { data, error } = await supabase
+            .from('gallery')
+            .select('*')
+            .eq('hotel_id', resolvedHotelId)
+            .order('sort_order', { ascending: true })
+            .order('created_at', { ascending: false });
 
-        if (!error && data) {
-          if (data.length === 0 && localItems.length > 0) {
-            // Seed initial gallery photos into Supabase once
-            const seedRows = localItems.map((item, idx) => ({
-              hotel_id: resolvedHotelId,
-              category: item.category || 'Hotel',
-              image_url: item.image_url,
-              caption: item.caption || '',
-              sort_order: item.sort_order ?? idx + 1,
-              is_featured: Boolean(item.is_featured),
-            }));
-            const { data: seeded } = await supabase.from('gallery').insert(seedRows).select('*');
-            if (seeded && seeded.length > 0) {
-              const cleaned = (seeded as GalleryItem[]).map((g) => ({
+          if (!error && data) {
+            if (data.length === 0 && localItems.length > 0) {
+              // Seed initial gallery photos into Supabase once
+              const seedRows = localItems.map((item, idx) => ({
+                hotel_id: resolvedHotelId,
+                category: item.category || 'Hotel',
+                image_url: item.image_url,
+                caption: item.caption || '',
+                sort_order: item.sort_order ?? idx + 1,
+                is_featured: Boolean(item.is_featured),
+              }));
+              const { data: seeded } = await supabase.from('gallery').insert(seedRows).select('*');
+              if (seeded && seeded.length > 0) {
+                const cleaned = (seeded as GalleryItem[]).map((g) => ({
+                  ...g,
+                  image_url: resolveZeroEgressImageUrl(g.image_url),
+                }));
+                saveStoredGallery(cleaned);
+                cachedGalleryItems = cleaned;
+                cachedGalleryAt = Date.now();
+                return cleaned;
+              }
+            } else {
+              const cleaned = (data as GalleryItem[]).map((g) => ({
                 ...g,
                 image_url: resolveZeroEgressImageUrl(g.image_url),
               }));
               saveStoredGallery(cleaned);
+              cachedGalleryItems = cleaned;
+              cachedGalleryAt = Date.now();
               return cleaned;
             }
-          } else {
-            const cleaned = (data as GalleryItem[]).map((g) => ({
-              ...g,
-              image_url: resolveZeroEgressImageUrl(g.image_url),
-            }));
-            saveStoredGallery(cleaned);
-            return cleaned;
           }
         }
+      } catch (err) {
+        console.warn('Using local gallery items:', err);
+      } finally {
+        inFlightGalleryPromise = null;
       }
-    } catch (err) {
-      console.warn('Using local gallery items:', err);
-    }
+      return localItems;
+    })();
+    return inFlightGalleryPromise;
   }
 
   return localItems;
@@ -145,6 +171,7 @@ export async function addGalleryItem(
 
   const current = getStoredGallery();
   saveStoredGallery([...current, newItem]);
+  invalidateGalleryCache();
 
   try {
     if (isValidUuid(newItem.hotel_id)) {
@@ -204,6 +231,7 @@ export async function addMultipleGalleryItems(
 
   const current = getStoredGallery();
   saveStoredGallery([...current, ...newItems]);
+  invalidateGalleryCache();
 
   try {
     if (newItems[0] && isValidUuid(newItems[0].hotel_id)) {
@@ -231,6 +259,7 @@ export async function deleteGalleryItem(
   const targetItem = current.find((item) => item.id === id);
   const filtered = current.filter((item) => item.id !== id);
   saveStoredGallery(filtered);
+  invalidateGalleryCache();
 
   const supabase = getSupabase();
   if (supabase) {

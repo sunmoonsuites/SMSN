@@ -572,70 +572,95 @@ function decodeCmsPayloadFromHotelsTable(rawLogoUrl?: string | null): Partial<Ho
   return null;
 }
 
+let cachedResolvedHotelId: string | null = null;
+let inFlightResolveHotelPromise: Promise<string | null> | null = null;
+
 /**
  * Resolves the canonical UUID of the hotel row in Supabase `public.hotels`.
  */
 export async function resolveSupabaseHotelId(preferredId?: string): Promise<string | null> {
+  if (cachedResolvedHotelId) return cachedResolvedHotelId;
+  if (inFlightResolveHotelPromise) return inFlightResolveHotelPromise;
+
   const supabase = getSupabase();
   if (!supabase) return null;
 
-  try {
-    if (isValidUuid(preferredId)) {
-      const { data: existingById } = await supabase
+  inFlightResolveHotelPromise = (async () => {
+    try {
+      if (isValidUuid(preferredId)) {
+        const { data: existingById, error: byIdErr } = await supabase
+          .from('hotels')
+          .select('id')
+          .eq('id', preferredId!)
+          .maybeSingle();
+        if (existingById?.id) {
+          cachedResolvedHotelId = existingById.id;
+          return existingById.id;
+        }
+        if (byIdErr) return null;
+      }
+
+      const { data: firstHotel, error: firstErr } = await supabase
         .from('hotels')
         .select('id')
-        .eq('id', preferredId!)
+        .order('created_at', { ascending: true })
+        .limit(1)
         .maybeSingle();
-      if (existingById?.id) return existingById.id;
+
+      if (firstHotel?.id) {
+        cachedResolvedHotelId = firstHotel.id;
+        return firstHotel.id;
+      }
+
+      // Only seed a baseline hotel row when the query succeeded cleanly with zero rows
+      if (firstErr) {
+        return null;
+      }
+
+      const local = getStoredLocalConfig();
+      const seedPayload = {
+        name: local.name || DEFAULT_HOTEL_INFO.name || 'Sun Moon Suites',
+        tagline: local.tagline || DEFAULT_HOTEL_INFO.tagline,
+        description: local.description || DEFAULT_HOTEL_INFO.description,
+        address: local.address || DEFAULT_HOTEL_INFO.address || 'GT-20, Sector 117, Noida',
+        city: local.city || DEFAULT_HOTEL_INFO.city || 'Noida',
+        state: local.state || DEFAULT_HOTEL_INFO.state || 'Uttar Pradesh',
+        country: local.country || DEFAULT_HOTEL_INFO.country || 'India',
+        pincode: local.pincode || DEFAULT_HOTEL_INFO.pincode || '201316',
+        phone: getCleanHotelPhone(local.phone || DEFAULT_HOTEL_INFO.phone),
+        email: local.email || DEFAULT_HOTEL_INFO.email || 'sunmoonsuites@gmail.com',
+        whatsapp: getCleanHotelWhatsApp(local.whatsapp || DEFAULT_HOTEL_INFO.whatsapp),
+        gstin: local.gstin || DEFAULT_HOTEL_INFO.gstin || '09AAACH7409R1ZZ',
+        logo_url: encodeCmsPayloadForHotelsTable({ ...DEFAULT_HOTEL_INFO, ...local }),
+        total_rooms: Number(local.total_rooms || DEFAULT_HOTEL_INFO.total_rooms || 30),
+        latitude: local.latitude ?? DEFAULT_HOTEL_INFO.latitude,
+        longitude: local.longitude ?? DEFAULT_HOTEL_INFO.longitude,
+        google_maps_url: local.google_maps_url || DEFAULT_HOTEL_INFO.google_maps_url,
+        check_in_time: local.check_in_time || DEFAULT_HOTEL_INFO.check_in_time || '14:00',
+        check_out_time: local.check_out_time || DEFAULT_HOTEL_INFO.check_out_time || '11:00',
+        currency: local.currency || DEFAULT_HOTEL_INFO.currency || 'INR',
+        currency_symbol: local.currency_symbol || DEFAULT_HOTEL_INFO.currency_symbol || '₹',
+      };
+
+      const { data: inserted } = await supabase
+        .from('hotels')
+        .insert([seedPayload])
+        .select('id')
+        .single();
+
+      if (inserted?.id) {
+        cachedResolvedHotelId = inserted.id;
+      }
+      return inserted?.id || null;
+    } catch (err) {
+      console.warn('Error resolving Supabase hotel ID:', err);
+      return null;
+    } finally {
+      inFlightResolveHotelPromise = null;
     }
+  })();
 
-    const { data: firstHotel } = await supabase
-      .from('hotels')
-      .select('id')
-      .order('created_at', { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    if (firstHotel?.id) {
-      return firstHotel.id;
-    }
-
-    const local = getStoredLocalConfig();
-    const seedPayload = {
-      name: local.name || DEFAULT_HOTEL_INFO.name || 'Sun Moon Suites',
-      tagline: local.tagline || DEFAULT_HOTEL_INFO.tagline,
-      description: local.description || DEFAULT_HOTEL_INFO.description,
-      address: local.address || DEFAULT_HOTEL_INFO.address || 'GT-20, Sector 117, Noida',
-      city: local.city || DEFAULT_HOTEL_INFO.city || 'Noida',
-      state: local.state || DEFAULT_HOTEL_INFO.state || 'Uttar Pradesh',
-      country: local.country || DEFAULT_HOTEL_INFO.country || 'India',
-      pincode: local.pincode || DEFAULT_HOTEL_INFO.pincode || '201316',
-      phone: getCleanHotelPhone(local.phone || DEFAULT_HOTEL_INFO.phone),
-      email: local.email || DEFAULT_HOTEL_INFO.email || 'sunmoonsuites@gmail.com',
-      whatsapp: getCleanHotelWhatsApp(local.whatsapp || DEFAULT_HOTEL_INFO.whatsapp),
-      gstin: local.gstin || DEFAULT_HOTEL_INFO.gstin || '09AAACH7409R1ZZ',
-      logo_url: encodeCmsPayloadForHotelsTable({ ...DEFAULT_HOTEL_INFO, ...local }),
-      total_rooms: Number(local.total_rooms || DEFAULT_HOTEL_INFO.total_rooms || 30),
-      latitude: local.latitude ?? DEFAULT_HOTEL_INFO.latitude,
-      longitude: local.longitude ?? DEFAULT_HOTEL_INFO.longitude,
-      google_maps_url: local.google_maps_url || DEFAULT_HOTEL_INFO.google_maps_url,
-      check_in_time: local.check_in_time || DEFAULT_HOTEL_INFO.check_in_time || '14:00',
-      check_out_time: local.check_out_time || DEFAULT_HOTEL_INFO.check_out_time || '11:00',
-      currency: local.currency || DEFAULT_HOTEL_INFO.currency || 'INR',
-      currency_symbol: local.currency_symbol || DEFAULT_HOTEL_INFO.currency_symbol || '₹',
-    };
-
-    const { data: inserted } = await supabase
-      .from('hotels')
-      .insert([seedPayload])
-      .select('id')
-      .single();
-
-    return inserted?.id || null;
-  } catch (err) {
-    console.warn('Error resolving Supabase hotel ID:', err);
-    return null;
-  }
+  return inFlightResolveHotelPromise;
 }
 
 /**
@@ -769,33 +794,38 @@ async function persistFullHotelConfigToSupabase(
   }
 }
 
+let inFlightHotelFetch: Promise<Hotel | null> | null = null;
+
 /**
  * Fetch Unified Hotel & Website CMS Data from Supabase (Single Source of Truth)
  * Always prioritizes `public.hotels` in Supabase over any stale localStorage data.
  */
 export async function getHotel(): Promise<Hotel | null> {
-  const localConfig = getStoredLocalConfig();
-  const supabase = getSupabase();
+  if (inFlightHotelFetch) return inFlightHotelFetch;
 
-  let unifiedHotel: Hotel = getInitialHotelSync();
+  inFlightHotelFetch = (async () => {
+    const localConfig = getStoredLocalConfig();
+    const supabase = getSupabase();
 
-  if (!supabase) {
-    return unifiedHotel;
-  }
+    let unifiedHotel: Hotel = getInitialHotelSync();
 
-  try {
-    const resolvedHotelId = await resolveSupabaseHotelId(localConfig.id);
-    if (!resolvedHotelId) {
+    if (!supabase) {
       return unifiedHotel;
     }
 
-    const [hotelRes, settingsRes] = await Promise.all([
-      supabase.from('hotels').select('*').eq('id', resolvedHotelId).maybeSingle(),
-      supabase.from('hotel_settings').select('*').eq('hotel_id', resolvedHotelId).maybeSingle(),
-    ]);
+    try {
+      const resolvedHotelId = await resolveSupabaseHotelId(localConfig.id || unifiedHotel.id);
+      if (!resolvedHotelId) {
+        return unifiedHotel;
+      }
 
-    const dbHotel = hotelRes.data as Hotel | null;
-    const dbSettings = settingsRes.data as any;
+      const [hotelRes, settingsRes] = await Promise.all([
+        supabase.from('hotels').select('*').eq('id', resolvedHotelId).maybeSingle(),
+        supabase.from('hotel_settings').select('*').eq('hotel_id', resolvedHotelId).maybeSingle(),
+      ]);
+
+      const dbHotel = hotelRes.data as Hotel | null;
+      const dbSettings = settingsRes.data as any;
 
     if (dbHotel) {
       // Decode rich CMS payload stored in `public.hotels.logo_url`
@@ -961,11 +991,18 @@ export async function getHotel(): Promise<Hotel | null> {
       // Mirror Supabase data into localStorage cache
       saveStoredLocalConfig(unifiedHotel);
     }
-  } catch (err) {
-    console.warn('Supabase fetch failed; falling back to cached config:', err);
-  }
+    } catch (err) {
+      console.warn('Supabase fetch failed; falling back to cached config:', err);
+    }
 
-  return unifiedHotel;
+    return unifiedHotel;
+  })();
+
+  try {
+    return await inFlightHotelFetch;
+  } finally {
+    inFlightHotelFetch = null;
+  }
 }
 
 /**

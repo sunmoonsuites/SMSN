@@ -1197,6 +1197,90 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/offers', requireStaffAuth, async (req, res) => {
+    const actor = (req as any).staffUser;
+    if (!actor || !['SUPER ADMIN', 'ADMIN'].includes(actor.role)) {
+      return res.status(403).json({ success: false, error: 'Only administrators can manage offers.' });
+    }
+    const { action, id, hotelId, promoCode, payload } = req.body || {};
+    if (!['create', 'update', 'delete'].includes(String(action || ''))) {
+      return res.status(400).json({ success: false, error: 'Invalid offer action.' });
+    }
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRe.test(String(hotelId || ''))) {
+      return res.status(400).json({ success: false, error: 'Invalid hotel ID.' });
+    }
+    const { url: sbUrl, serviceKey } = getServerSupabaseConfig();
+    if (!sbUrl || !serviceKey) {
+      return res.status(503).json({ success: false, error: 'Server database service key not configured.' });
+    }
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        Prefer: 'return=representation',
+      };
+      if (action === 'create') {
+        const cleanPayload = {
+          hotel_id: hotelId,
+          title: String(payload?.title || '').trim(),
+          description: payload?.description ? String(payload.description).trim() : '',
+          promo_code: String(payload?.promo_code || promoCode || '').trim().toUpperCase(),
+          discount_type: payload?.discount_type === 'flat' ? 'flat' : 'percentage',
+          discount_value: Number(payload?.discount_value || 0),
+          min_booking_amount: Number(payload?.min_booking_amount || 0),
+          start_date: String(payload?.start_date || '2025-01-01'),
+          end_date: String(payload?.end_date || '2028-12-31'),
+          is_active: payload?.is_active !== false,
+        };
+        const resp = await fetch(`${sbUrl}/rest/v1/offers?on_conflict=hotel_id,promo_code`, {
+          method: 'POST',
+          headers: { ...headers, Prefer: 'resolution=merge-duplicates,return=representation' },
+          body: JSON.stringify([cleanPayload]),
+        });
+        const rows = await resp.json().catch(() => []);
+        if (!resp.ok) {
+          return res.status(resp.status).json({ success: false, error: 'Failed to create offer.' });
+        }
+        return res.json({ success: true, data: Array.isArray(rows) ? rows[0] : rows });
+      }
+      if (action === 'update') {
+        const cleanUpdates: Record<string, any> = {};
+        if (typeof payload?.is_active === 'boolean') cleanUpdates.is_active = payload.is_active;
+        if (typeof payload?.title === 'string') cleanUpdates.title = payload.title.trim();
+        if (typeof payload?.description === 'string') cleanUpdates.description = payload.description.trim();
+        if (payload?.discount_value !== undefined) cleanUpdates.discount_value = Number(payload.discount_value);
+        if (payload?.min_booking_amount !== undefined) cleanUpdates.min_booking_amount = Number(payload.min_booking_amount);
+        if (typeof payload?.start_date === 'string') cleanUpdates.start_date = payload.start_date;
+        if (typeof payload?.end_date === 'string') cleanUpdates.end_date = payload.end_date;
+
+        const targetUrl = uuidRe.test(String(id || ''))
+          ? `${sbUrl}/rest/v1/offers?id=eq.${encodeURIComponent(String(id))}`
+          : `${sbUrl}/rest/v1/offers?hotel_id=eq.${encodeURIComponent(hotelId)}&promo_code=eq.${encodeURIComponent(String(promoCode || '').toUpperCase())}`;
+        const resp = await fetch(targetUrl, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify(cleanUpdates),
+        });
+        if (!resp.ok) {
+          return res.status(resp.status).json({ success: false, error: 'Failed to update offer.' });
+        }
+        return res.json({ success: true });
+      }
+      const targetUrl = uuidRe.test(String(id || ''))
+        ? `${sbUrl}/rest/v1/offers?id=eq.${encodeURIComponent(String(id))}`
+        : `${sbUrl}/rest/v1/offers?hotel_id=eq.${encodeURIComponent(hotelId)}&promo_code=eq.${encodeURIComponent(String(promoCode || '').toUpperCase())}`;
+      const resp = await fetch(targetUrl, { method: 'DELETE', headers });
+      if (!resp.ok) {
+        return res.status(resp.status).json({ success: false, error: 'Failed to delete offer.' });
+      }
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to manage offers.' });
+    }
+  });
+
   // Helper to resolve Razorpay credentials exclusively from server environment / encrypted DB vault
   function resolveRazorpayCredentials(body?: any): { keyId: string; keySecret: string } {
     const keyId = (

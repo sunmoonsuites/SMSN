@@ -9,27 +9,15 @@ import {
 } from './services/hotelService';
 import { getStaffToken } from './lib/authSession';
 
-// Website Components (Imported directly to prevent dynamic chunk fetch errors and layout shift)
+// Core above-the-fold Website Components
 import { Navbar } from './components/website/Navbar';
 import { HeroSection } from './components/website/HeroSection';
 import { MobileStickyBar } from './components/website/MobileStickyBar';
 import { FloatingWhatsAppButton } from './components/website/FloatingWhatsAppButton';
 import { FeaturedRooms } from './components/website/FeaturedRooms';
-import { AmenitiesSection } from './components/website/AmenitiesSection';
-import { BanquetSection } from './components/website/BanquetSection';
-import { OffersSection } from './components/website/OffersSection';
-import { GallerySection } from './components/website/GallerySection';
-import { InsightsSection } from './components/website/InsightsSection';
-import { InsightArticlePage } from './components/website/InsightArticlePage';
-import { LocationSection } from './components/website/LocationSection';
-import { ContactSection } from './components/website/ContactSection';
-import { Footer } from './components/website/Footer';
-import { BookingFlowModal } from './components/website/BookingFlowModal';
-import { PolicyModal } from './components/website/PolicyModal';
-import { SeoLandingPage } from './components/website/SeoLandingPage';
 import { applyRouteSeoToDocument, DEDICATED_LANDING_PAGES } from './lib/seoConfig';
 
-// Resilient dynamic import helper with automatic retry for Admin PMS modules
+// Resilient dynamic import helper with automatic retry
 function lazyWithRetry<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T }>
 ): React.LazyExoticComponent<T> {
@@ -46,6 +34,20 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
     throw lastError;
   });
 }
+
+// Below-the-fold Website Sections & Modals (Code-split so initial homepage paint is ultra-fast)
+const AmenitiesSection = lazyWithRetry(() => import('./components/website/AmenitiesSection').then((m) => ({ default: m.AmenitiesSection })));
+const BanquetSection = lazyWithRetry(() => import('./components/website/BanquetSection').then((m) => ({ default: m.BanquetSection })));
+const OffersSection = lazyWithRetry(() => import('./components/website/OffersSection').then((m) => ({ default: m.OffersSection })));
+const GallerySection = lazyWithRetry(() => import('./components/website/GallerySection').then((m) => ({ default: m.GallerySection })));
+const InsightsSection = lazyWithRetry(() => import('./components/website/InsightsSection').then((m) => ({ default: m.InsightsSection })));
+const InsightArticlePage = lazyWithRetry(() => import('./components/website/InsightArticlePage').then((m) => ({ default: m.InsightArticlePage })));
+const LocationSection = lazyWithRetry(() => import('./components/website/LocationSection').then((m) => ({ default: m.LocationSection })));
+const ContactSection = lazyWithRetry(() => import('./components/website/ContactSection').then((m) => ({ default: m.ContactSection })));
+const Footer = lazyWithRetry(() => import('./components/website/Footer').then((m) => ({ default: m.Footer })));
+const BookingFlowModal = lazyWithRetry(() => import('./components/website/BookingFlowModal').then((m) => ({ default: m.BookingFlowModal })));
+const PolicyModal = lazyWithRetry(() => import('./components/website/PolicyModal').then((m) => ({ default: m.PolicyModal })));
+const SeoLandingPage = lazyWithRetry(() => import('./components/website/SeoLandingPage').then((m) => ({ default: m.SeoLandingPage })));
 
 // Admin Components (Lazy-loaded so public website mobile bundle is ultra-fast)
 import type { AdminTab } from './components/admin/AdminLayout';
@@ -111,43 +113,55 @@ export function MainApp() {
   useEffect(() => {
     loadHotelData();
 
-    // Restore authenticated staff session strictly via signed server session or Supabase Auth JWT exchange
-    (async () => {
-      try {
-        try {
-          localStorage.removeItem('pms_staff_user');
-          sessionStorage.removeItem('pms_staff_user');
-        } catch {}
+    // Restore authenticated staff session strictly on portal routes or when token exists
+    const pathLower = window.location.pathname.toLowerCase();
+    const isPortalRoute =
+      pathLower.startsWith('/pms') ||
+      pathLower.startsWith('/admin') ||
+      pathLower.startsWith('/crm') ||
+      pathLower.startsWith('/leads') ||
+      pathLower.startsWith('/tracker');
+    const token = getStaffToken();
 
-        const token = getStaffToken();
-        if (token) {
-          const resp = await fetch('/api/staff/session', {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: 'no-store',
-          });
-          if (resp.ok) {
-            const payload = await resp.json().catch(() => null);
-            if (payload?.authenticated && payload?.user) {
-              setCurrentUser(payload.user);
-              return;
+    if (isPortalRoute || token) {
+      (async () => {
+        try {
+          try {
+            localStorage.removeItem('pms_staff_user');
+            sessionStorage.removeItem('pms_staff_user');
+          } catch {}
+
+          if (token) {
+            const resp = await fetch('/api/staff/session', {
+              headers: { Authorization: `Bearer ${token}` },
+              cache: 'no-store',
+            });
+            if (resp.ok) {
+              const payload = await resp.json().catch(() => null);
+              if (payload?.authenticated && payload?.user) {
+                setCurrentUser(payload.user);
+                return;
+              }
             }
           }
-        }
 
-        const { getSupabase } = await import('./lib/supabase');
-        const sb = getSupabase();
-        const { data } = (await sb?.auth.getSession()) || { data: { session: null } };
-        if (data?.session?.access_token) {
-          const { exchangeSupabaseTokenForStaffSession } = await import('./services/staffService');
-          const exchanged = await exchangeSupabaseTokenForStaffSession(data.session.access_token);
-          if (exchanged.success && exchanged.user) {
-            setCurrentUser(exchanged.user);
+          if (isPortalRoute) {
+            const { getSupabase } = await import('./lib/supabase');
+            const sb = getSupabase();
+            const { data } = (await sb?.auth.getSession()) || { data: { session: null } };
+            if (data?.session?.access_token) {
+              const { exchangeSupabaseTokenForStaffSession } = await import('./services/staffService');
+              const exchanged = await exchangeSupabaseTokenForStaffSession(data.session.access_token);
+              if (exchanged.success && exchanged.user) {
+                setCurrentUser(exchanged.user);
+              }
+            }
           }
+        } catch {
+          // Require fresh login
         }
-      } catch {
-        // Require fresh login
-      }
-    })();
+      })();
+    }
 
     const handleDataUpdated = () => {
       loadHotelData();
@@ -237,6 +251,21 @@ export function MainApp() {
   }, [location.hash, location.search, location.pathname, navigate]);
 
   useEffect(() => {
+    const pathLower = location.pathname.toLowerCase();
+    const isPortalRoute =
+      pathLower.startsWith('/pms') ||
+      pathLower.startsWith('/admin') ||
+      pathLower.startsWith('/crm') ||
+      pathLower.startsWith('/leads') ||
+      pathLower.startsWith('/tracker');
+    const hasRecoveryParam =
+      window.location.hash.toLowerCase().includes('type=recovery') ||
+      window.location.search.toLowerCase().includes('reset_password=true');
+
+    if (!isPortalRoute && !hasRecoveryParam) {
+      return;
+    }
+
     let cleanupFn: (() => void) | undefined;
     const timer = setTimeout(async () => {
       const { getSupabase } = await import('./lib/supabase');
@@ -281,13 +310,13 @@ export function MainApp() {
         authListener.subscription.unsubscribe();
         supabase.removeChannel(settingsChannel);
       };
-    }, 2500);
+    }, 1500);
 
     return () => {
       clearTimeout(timer);
       if (cleanupFn) cleanupFn();
     };
-  }, [navigate]);
+  }, [navigate, location.pathname]);
 
   const loadHotelData = async () => {
     const { getHotel } = await import('./services/hotelService');

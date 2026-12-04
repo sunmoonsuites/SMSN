@@ -63,6 +63,7 @@ export const GallerySection: React.FC<GallerySectionProps> = ({ hotel }) => {
   );
   const [isLoading, setIsLoading] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [visibleCount, setVisibleCount] = useState<number>(12);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
   useEffect(() => {
@@ -166,7 +167,10 @@ export const GallerySection: React.FC<GallerySectionProps> = ({ hotel }) => {
               <button
                 key={cat}
                 type="button"
-                onClick={() => setSelectedCategory(cat)}
+                onClick={() => {
+                  setSelectedCategory(cat);
+                  setVisibleCount(12);
+                }}
                 className={`px-4 py-1.5 text-xs font-semibold rounded-full transition-colors cursor-pointer ${
                   selectedCategory === cat
                     ? 'bg-amber-800 text-white shadow-xs'
@@ -192,42 +196,55 @@ export const GallerySection: React.FC<GallerySectionProps> = ({ hotel }) => {
             icon={<ImageIcon className="w-6 h-6 text-stone-400" />}
           />
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-            {filtered.map((item, idx) => (
-              <div
-                key={item.id}
-                onClick={() => setLightboxIndex(idx)}
-                className="group relative rounded-xl overflow-hidden bg-stone-100 border border-stone-200 shadow-2xs aspect-[3/2] cursor-pointer"
-                title="Click to view full HD photo"
-              >
-                <img
-                  src={item.image_url}
-                  alt={buildGalleryImageAlt(item, idx, hotel?.name || 'Sun Moon Suites')}
-                  width={1280}
-                  height={853}
-                  sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  onError={(e) => {
-                    const target = e.currentTarget;
-                    const directFallback = getSupabaseFallbackForMirroredMedia(item.image_url);
-                    const fallback = directFallback || getGalleryFallbackImage(item.category, idx);
-                    if (!target.src.endsWith(fallback)) {
-                      target.src = fallback;
-                    }
-                  }}
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-stone-950/80 via-transparent to-transparent flex items-end justify-between p-3 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <p className="text-white text-xs font-medium truncate pr-2">{item.caption || item.category}</p>
-                  <span className="p-1 rounded-md bg-stone-900/70 text-white shrink-0">
-                    <Maximize2 className="w-3.5 h-3.5" />
-                  </span>
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+              {filtered.slice(0, visibleCount).map((item, idx) => (
+                <div
+                  key={item.id}
+                  onClick={() => setLightboxIndex(idx)}
+                  className="group relative rounded-xl overflow-hidden bg-stone-100 border border-stone-200 shadow-2xs aspect-[3/2] cursor-pointer"
+                  title="Click to view full HD photo"
+                >
+                  <img
+                    src={item.image_url}
+                    alt={buildGalleryImageAlt(item, idx, hotel?.name || 'Sun Moon Suites')}
+                    width={1280}
+                    height={853}
+                    sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    onError={(e) => {
+                      const target = e.currentTarget;
+                      const directFallback = getSupabaseFallbackForMirroredMedia(item.image_url);
+                      const fallback = directFallback || getGalleryFallbackImage(item.category, idx);
+                      if (!target.src.endsWith(fallback)) {
+                        target.src = fallback;
+                      }
+                    }}
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-stone-950/80 via-transparent to-transparent flex items-end justify-between p-3 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <p className="text-white text-xs font-medium truncate pr-2">{item.caption || item.category}</p>
+                    <span className="p-1 rounded-md bg-stone-900/70 text-white shrink-0">
+                      <Maximize2 className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
                 </div>
+              ))}
+            </div>
+            {filtered.length > visibleCount && (
+              <div className="mt-8 text-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 16)}
+                  className="px-6 py-2.5 bg-white hover:bg-stone-900 hover:text-white text-stone-800 border border-stone-300 text-xs font-bold uppercase tracking-wider rounded-xl transition-colors shadow-2xs cursor-pointer"
+                >
+                  Show More Photos ({filtered.length - visibleCount} more)
+                </button>
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
 
         {/* Full-Screen HD Lightbox Modal */}

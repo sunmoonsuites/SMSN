@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Hotel, Offer } from '../../types';
-import { getOffers, DEFAULT_OFFERS } from '../../services/offersService';
+import { getOffers, getStoredOffers } from '../../services/offersService';
 import {
   DEFAULT_INAUGURAL_OFFER_CONFIG,
   getEffectiveRoomPrice,
@@ -17,8 +17,12 @@ export const OffersSection: React.FC<OffersSectionProps> = ({
   hotel,
   onSelectOfferCode,
 }) => {
-  const [offers, setOffers] = useState<Offer[]>(DEFAULT_OFFERS);
-  const [isLoading, setIsLoading] = useState(false);
+  const [offers, setOffers] = useState<Offer[]>(() => {
+    const today = new Date().toISOString().split('T')[0];
+    return getStoredOffers().filter(
+      (o) => o.is_active && o.start_date <= today && o.end_date >= today
+    );
+  });
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const inauguralConfig = hotel?.inaugural_offer ?? DEFAULT_INAUGURAL_OFFER_CONFIG;
@@ -31,13 +35,21 @@ export const OffersSection: React.FC<OffersSectionProps> = ({
     if (hotel?.id) {
       loadOffers();
     }
+    const handleRefresh = () => {
+      if (hotel?.id) loadOffers();
+    };
+    window.addEventListener('offers_updated', handleRefresh);
+    window.addEventListener('hotel_data_updated', handleRefresh);
+    return () => {
+      window.removeEventListener('offers_updated', handleRefresh);
+      window.removeEventListener('hotel_data_updated', handleRefresh);
+    };
   }, [hotel?.id]);
 
   const loadOffers = async () => {
     if (!hotel?.id) return;
     const data = await getOffers(hotel.id, true);
     setOffers(data);
-    setIsLoading(false);
   };
 
   const handleCopy = (code: string) => {
@@ -47,8 +59,8 @@ export const OffersSection: React.FC<OffersSectionProps> = ({
     if (onSelectOfferCode) onSelectOfferCode(code);
   };
 
-  // If no active offers and no inaugural offer, do not render an empty block
-  if (!isLoading && offers.length === 0 && !isInauguralActive) {
+  // If no active offers and no inaugural offer, do not render the promotions section
+  if (offers.length === 0 && !isInauguralActive) {
     return null;
   }
 

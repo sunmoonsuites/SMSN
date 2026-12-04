@@ -1831,6 +1831,92 @@ export async function handleApiRequest(request, env) {
     }
   }
 
+  if (pathname === '/api/admin/offers' && request.method === 'POST') {
+    const payload = await requireWorkerStaffAuth(request, env);
+    if (!payload) return jsonResponse({ success: false, error: 'Authentication required.' }, 401);
+    if (!['SUPER ADMIN', 'ADMIN'].includes(payload.user?.role)) {
+      return jsonResponse({ success: false, error: 'Administrator role required.' }, 403);
+    }
+    const body = await request.json().catch(() => ({}));
+    const { action, id, hotelId, promoCode, payload: offerPayload } = body || {};
+    if (!['create', 'update', 'delete'].includes(String(action || ''))) {
+      return jsonResponse({ success: false, error: 'Invalid offer action.' }, 400);
+    }
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRe.test(String(hotelId || ''))) {
+      return jsonResponse({ success: false, error: 'Invalid hotel ID.' }, 400);
+    }
+    const { url: sbUrl, serviceKey } = getWorkerSupabaseConfig(env);
+    if (!sbUrl || !serviceKey) {
+      return jsonResponse({ success: false, error: 'Server database service key not configured.' }, 503);
+    }
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        Prefer: 'return=representation',
+      };
+      if (action === 'create') {
+        const cleanPayload = {
+          hotel_id: hotelId,
+          title: String(offerPayload?.title || '').trim(),
+          description: offerPayload?.description ? String(offerPayload.description).trim() : '',
+          promo_code: String(offerPayload?.promo_code || promoCode || '').trim().toUpperCase(),
+          discount_type: offerPayload?.discount_type === 'flat' ? 'flat' : 'percentage',
+          discount_value: Number(offerPayload?.discount_value || 0),
+          min_booking_amount: Number(offerPayload?.min_booking_amount || 0),
+          start_date: String(offerPayload?.start_date || '2025-01-01'),
+          end_date: String(offerPayload?.end_date || '2028-12-31'),
+          is_active: offerPayload?.is_active !== false,
+        };
+        const resp = await fetch(`${sbUrl}/rest/v1/offers?on_conflict=hotel_id,promo_code`, {
+          method: 'POST',
+          headers: { ...headers, Prefer: 'resolution=merge-duplicates,return=representation' },
+          body: JSON.stringify([cleanPayload]),
+        });
+        const rows = await resp.json().catch(() => []);
+        if (!resp.ok) {
+          return jsonResponse({ success: false, error: 'Failed to create offer.' }, resp.status);
+        }
+        return jsonResponse({ success: true, data: Array.isArray(rows) ? rows[0] : rows });
+      }
+      if (action === 'update') {
+        const cleanUpdates = {};
+        if (typeof offerPayload?.is_active === 'boolean') cleanUpdates.is_active = offerPayload.is_active;
+        if (typeof offerPayload?.title === 'string') cleanUpdates.title = offerPayload.title.trim();
+        if (typeof offerPayload?.description === 'string') cleanUpdates.description = offerPayload.description.trim();
+        if (offerPayload?.discount_value !== undefined) cleanUpdates.discount_value = Number(offerPayload.discount_value);
+        if (offerPayload?.min_booking_amount !== undefined) cleanUpdates.min_booking_amount = Number(offerPayload.min_booking_amount);
+        if (typeof offerPayload?.start_date === 'string') cleanUpdates.start_date = offerPayload.start_date;
+        if (typeof offerPayload?.end_date === 'string') cleanUpdates.end_date = offerPayload.end_date;
+
+        const targetUrl = uuidRe.test(String(id || ''))
+          ? `${sbUrl}/rest/v1/offers?id=eq.${encodeURIComponent(String(id))}`
+          : `${sbUrl}/rest/v1/offers?hotel_id=eq.${encodeURIComponent(hotelId)}&promo_code=eq.${encodeURIComponent(String(promoCode || '').toUpperCase())}`;
+        const resp = await fetch(targetUrl, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify(cleanUpdates),
+        });
+        if (!resp.ok) {
+          return jsonResponse({ success: false, error: 'Failed to update offer.' }, resp.status);
+        }
+        return jsonResponse({ success: true });
+      }
+      const targetUrl = uuidRe.test(String(id || ''))
+        ? `${sbUrl}/rest/v1/offers?id=eq.${encodeURIComponent(String(id))}`
+        : `${sbUrl}/rest/v1/offers?hotel_id=eq.${encodeURIComponent(hotelId)}&promo_code=eq.${encodeURIComponent(String(promoCode || '').toUpperCase())}`;
+      const resp = await fetch(targetUrl, { method: 'DELETE', headers });
+      if (!resp.ok) {
+        return jsonResponse({ success: false, error: 'Failed to delete offer.' }, resp.status);
+      }
+      return jsonResponse({ success: true });
+    } catch (err) {
+      return jsonResponse({ success: false, error: err?.message || 'Failed to manage offers.' }, 500);
+    }
+  }
+
   // 2b. Unique Visitor Counter (Anti-Refresh: 1 count per unique device/guest)
   if (pathname === '/api/visitors/count' && (request.method === 'GET' || request.method === 'HEAD')) {
     const currentCount = sessionCache.get('unique_visitor_count') || 3481;

@@ -1,6 +1,7 @@
 import { getSupabase } from '../lib/supabase';
 import { Offer } from '../types';
 import { logAction } from './auditService';
+import { getStaffAuthHeaders } from '../lib/authSession';
 import {
   isValidUuid,
   resolveSupabaseHotelId,
@@ -58,14 +59,17 @@ export const DEFAULT_OFFERS: Offer[] = [
   },
 ];
 
-function getStoredOffers(): Offer[] {
+export function getStoredOffers(): Offer[] {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_OFFERS_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    }
   } catch (e) {
     console.warn(e);
   }
-  return DEFAULT_OFFERS;
+  return [];
 }
 
 function saveStoredOffers(offers: Offer[]): void {
@@ -73,6 +77,32 @@ function saveStoredOffers(offers: Offer[]): void {
     localStorage.setItem(LOCAL_STORAGE_OFFERS_KEY, JSON.stringify(offers));
   } catch (e) {
     console.warn(e);
+  }
+}
+
+async function mutateOfferViaServer(body: {
+  action: 'create' | 'update' | 'delete';
+  id?: string;
+  hotelId: string;
+  promoCode?: string;
+  payload?: Record<string, any>;
+}): Promise<{ success: boolean; data?: Offer; error?: string }> {
+  try {
+    const resp = await fetch('/api/admin/offers', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify(body),
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || !json?.success) {
+      return { success: false, error: json?.error || 'Server failed to update offers.' };
+    }
+    return { success: true, data: json.data as Offer | undefined };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error updating offers.' };
   }
 }
 
@@ -90,49 +120,16 @@ export async function getOffers(hotelId: string, activeOnly: boolean = false): P
           .eq('hotel_id', resolvedHotelId)
           .order('created_at', { ascending: false });
 
-        if (!error && allDbOffers) {
-          if (allDbOffers.length === 0 && localOffers.length > 0) {
-            // Seed initial offers into Supabase once so Supabase is the Single Source of Truth
-            const seedRows = localOffers.map((o) => ({
-              hotel_id: resolvedHotelId,
-              title: o.title,
-              description: o.description || '',
-              promo_code: o.promo_code.toUpperCase(),
-              discount_type: o.discount_type,
-              discount_value: Number(o.discount_value),
-              min_booking_amount: Number(o.min_booking_amount || 0),
-              start_date: o.start_date || '2025-01-01',
-              end_date: o.end_date || '2028-12-31',
-              is_active: o.is_active !== false,
-              image_url: o.image_url || null,
-              terms: o.terms || null,
-            }));
-
-            const { data: seeded } = await supabase
-              .from('offers')
-              .upsert(seedRows, { onConflict: 'hotel_id,promo_code' })
-              .select('*');
-
-            if (seeded && seeded.length > 0) {
-              saveStoredOffers(seeded as Offer[]);
-              if (activeOnly) {
-                const today = new Date().toISOString().split('T')[0];
-                return (seeded as Offer[]).filter(
-                  (o) => o.is_active && o.start_date <= today && o.end_date >= today
-                );
-              }
-              return seeded as Offer[];
-            }
-          } else {
-            saveStoredOffers(allDbOffers as Offer[]);
-            if (activeOnly) {
-              const today = new Date().toISOString().split('T')[0];
-              return (allDbOffers as Offer[]).filter(
-                (o) => o.is_active && o.start_date <= today && o.end_date >= today
-              );
-            }
-            return allDbOffers as Offer[];
+        if (!error && Array.isArray(allDbOffers)) {
+          // Respect empty offers list as an intentional state (do not auto-reseed DEFAULT_OFFERS)
+          saveStoredOffers(allDbOffers as Offer[]);
+          if (activeOnly) {
+            const today = new Date().toISOString().split('T')[0];
+            return (allDbOffers as Offer[]).filter(
+              (o) => o.is_active && o.start_date <= today && o.end_date >= today
+            );
           }
+          return allDbOffers as Offer[];
         }
       }
     } catch (err) {
@@ -173,7 +170,7 @@ export async function validatePromoCode(
     return {
       valid: false,
       discountAmount: 0,
-      message: 'Invalid or expired promo code. Try WELCOME10 or FLAT500.',
+      message: 'Invalid, inactive, or expired promo code.',
     };
   }
 
@@ -220,18 +217,30 @@ export async function createOffer(
           hotel_id: resolvedHotelId,
           promo_code: offerData.promo_code.toUpperCase(),
         };
-        const { data: inserted } = await supabase
+        const { data: inserted, error: insertErr } = await supabase
           .from('offers')
           .upsert([dbPayload], { onConflict: 'hotel_id,promo_code' })
           .select('*')
           .single();
 
-        if (inserted) {
+        if (!insertErr && inserted) {
           newOffer = inserted as Offer;
+        } else {
+          const srv = await mutateOfferViaServer({
+            action: 'create',
+            hotelId: resolvedHotelId,
+            promoCode: dbPayload.promo_code,
+            payload: dbPayload,
+          });
+          if (srv.success && srv.data) {
+            newOffer = srv.data;
+          } else if (!srv.success) {
+            return { success: false, error: srv.error || insertErr?.message };
+          }
         }
       }
-    } catch (e) {
-      console.warn('Supabase offer insert skipped; stored locally:', e);
+    } catch (e: any) {
+      console.warn('Supabase offer insert fallback error:', e);
     }
   }
 
@@ -249,6 +258,10 @@ export async function createOffer(
     }
   } catch {}
 
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('offers_updated'));
+  }
+
   return { success: true, data: newOffer };
 }
 
@@ -259,35 +272,56 @@ export async function updateOffer(
 ): Promise<{ success: boolean; error?: string }> {
   const current = getStoredOffers();
   const targetOffer = current.find((o) => o.id === id);
+
+  const supabase = getSupabase();
+  let resolvedHotelId: string | null = null;
+  if (supabase) {
+    try {
+      resolvedHotelId = await resolveSupabaseHotelId(hotelId);
+      let dbErr: any = null;
+      if (isValidUuid(id)) {
+        const { error } = await supabase.from('offers').update(updates).eq('id', id);
+        dbErr = error;
+      } else if (resolvedHotelId && targetOffer?.promo_code) {
+        const { error } = await supabase
+          .from('offers')
+          .update(updates)
+          .eq('hotel_id', resolvedHotelId)
+          .eq('promo_code', targetOffer.promo_code);
+        dbErr = error;
+      }
+
+      if (dbErr && resolvedHotelId) {
+        const srv = await mutateOfferViaServer({
+          action: 'update',
+          id,
+          hotelId: resolvedHotelId,
+          promoCode: targetOffer?.promo_code,
+          payload: updates,
+        });
+        if (!srv.success) {
+          return { success: false, error: srv.error || dbErr?.message };
+        }
+      }
+    } catch (e: any) {
+      console.warn('Supabase offer update error:', e);
+    }
+  }
+
   const updated = current.map((o) =>
     o.id === id ? { ...o, ...updates, updated_at: new Date().toISOString() } : o
   );
   saveStoredOffers(updated);
 
-  const supabase = getSupabase();
-  if (supabase) {
-    try {
-      const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
-      if (isValidUuid(id)) {
-        await supabase.from('offers').update(updates).eq('id', id);
-      } else if (resolvedHotelId && targetOffer?.promo_code) {
-        await supabase
-          .from('offers')
-          .update(updates)
-          .eq('hotel_id', resolvedHotelId)
-          .eq('promo_code', targetOffer.promo_code);
-      }
-    } catch (e) {
-      console.warn('Supabase offer update skipped; updated locally:', e);
-    }
-  }
-
   try {
-    const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
     if (resolvedHotelId) {
       await logAction(resolvedHotelId, `Updated Offer`, 'Offer', id, updates);
     }
   } catch {}
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('offers_updated'));
+  }
 
   return { success: true };
 }
@@ -298,33 +332,53 @@ export async function deleteOffer(
 ): Promise<{ success: boolean; error?: string }> {
   const current = getStoredOffers();
   const targetOffer = current.find((o) => o.id === id);
-  const filtered = current.filter((o) => o.id !== id);
-  saveStoredOffers(filtered);
 
   const supabase = getSupabase();
+  let resolvedHotelId: string | null = null;
   if (supabase) {
     try {
-      const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
+      resolvedHotelId = await resolveSupabaseHotelId(hotelId);
+      let dbErr: any = null;
       if (isValidUuid(id)) {
-        await supabase.from('offers').delete().eq('id', id);
+        const { error } = await supabase.from('offers').delete().eq('id', id);
+        dbErr = error;
       } else if (resolvedHotelId && targetOffer?.promo_code) {
-        await supabase
+        const { error } = await supabase
           .from('offers')
           .delete()
           .eq('hotel_id', resolvedHotelId)
           .eq('promo_code', targetOffer.promo_code);
+        dbErr = error;
       }
-    } catch (e) {
-      console.warn('Supabase offer delete skipped; deleted locally:', e);
+
+      if (dbErr && resolvedHotelId) {
+        const srv = await mutateOfferViaServer({
+          action: 'delete',
+          id,
+          hotelId: resolvedHotelId,
+          promoCode: targetOffer?.promo_code,
+        });
+        if (!srv.success) {
+          return { success: false, error: srv.error || dbErr?.message };
+        }
+      }
+    } catch (e: any) {
+      console.warn('Supabase offer delete error:', e);
     }
   }
 
+  const filtered = current.filter((o) => o.id !== id);
+  saveStoredOffers(filtered);
+
   try {
-    const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
     if (resolvedHotelId) {
       await logAction(resolvedHotelId, `Deleted Offer`, 'Offer', id);
     }
   } catch {}
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('offers_updated'));
+  }
 
   return { success: true };
 }
