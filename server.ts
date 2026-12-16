@@ -187,6 +187,47 @@ function isValidSupabaseTargetBase(rawBase: string): { valid: boolean; cleanBase
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Safe HTTP security headers (preserve iframe compatibility for AI Studio preview)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // In-memory sliding-window rate limiter
+  const rateLimitBuckets = new Map<string, number[]>();
+  function getClientIp(req: express.Request): string {
+    const cfIp = req.headers['cf-connecting-ip'];
+    if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
+    return req.ip || req.socket?.remoteAddress || 'unknown';
+  }
+  function checkRateLimit(bucket: string, key: string, maxRequests: number, windowMs: number): boolean {
+    const mapKey = `${bucket}:${key}`;
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const prev = (rateLimitBuckets.get(mapKey) || []).filter((ts) => ts > cutoff);
+    if (prev.length >= maxRequests) {
+      rateLimitBuckets.set(mapKey, prev);
+      return false;
+    }
+    prev.push(now);
+    rateLimitBuckets.set(mapKey, prev);
+    if (rateLimitBuckets.size > 10000) {
+      const oldestKey = rateLimitBuckets.keys().next().value;
+      if (oldestKey) rateLimitBuckets.delete(oldestKey);
+    }
+    return true;
+  }
+
   const cliPort = getCliArg('--port') || getCliArg('-p');
   const cliHost = getCliArg('--host') || '0.0.0.0';
 
@@ -662,6 +703,140 @@ async function startServer() {
     localFallbackVaultKey = crypto.randomBytes(32).toString('hex');
   }
 
+  let lastStaffHydrateAt = 0;
+  let activeStaffHydratePromise: Promise<void> | null = null;
+
+  async function persistStaffAuthToVault(): Promise<void> {
+    const envSeed = getEnvVaultSeed();
+    const seed = envSeed || localFallbackVaultKey;
+    if (!seed) return;
+    const { url: sbUrl, anonKey, serviceKey } = getServerSupabaseConfig();
+    if (!sbUrl || (!serviceKey && !(anonKey && envSeed))) return;
+    const encryptedPayload = encryptVaultPayload(
+      {
+        users: staffAuthState.users,
+        trackerPinHash: staffAuthState.trackerPinHash || '',
+      },
+      seed
+    );
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const accessHash = getVaultAccessHash(envSeed || seed);
+      if (serviceKey) {
+        await fetch(`${sbUrl}/rest/v1/private_integration_secrets?on_conflict=id`, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify({
+            id: 'staff_auth',
+            access_key_hash: accessHash,
+            encrypted_payload: encryptedPayload,
+            updated_at: new Date().toISOString(),
+          }),
+        });
+      } else if (anonKey && envSeed) {
+        await fetch(`${sbUrl}/rest/v1/rpc/upsert_integration_secrets_vault`, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: anonKey,
+            Authorization: `Bearer ${anonKey}`,
+          },
+          body: JSON.stringify({
+            p_id: 'staff_auth',
+            p_access_hash: accessHash,
+            p_encrypted_payload: encryptedPayload,
+          }),
+        });
+      }
+    } catch {
+      // Non-blocking fallback to local file
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function ensureStaffAuthHydrated(force = false): Promise<void> {
+    if (!force && Date.now() - lastStaffHydrateAt < 60_000 && lastStaffHydrateAt > 0) {
+      return;
+    }
+    if (activeStaffHydratePromise) return activeStaffHydratePromise;
+    activeStaffHydratePromise = (async () => {
+      try {
+        const envSeed = getEnvVaultSeed();
+        const seed = envSeed || localFallbackVaultKey;
+        const { url: sbUrl, anonKey, serviceKey } = getServerSupabaseConfig();
+        if (!seed || !sbUrl || (!serviceKey && !(anonKey && envSeed))) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        try {
+          let ciphertext: string | null = null;
+          if (serviceKey) {
+            const resp = await fetch(
+              `${sbUrl}/rest/v1/private_integration_secrets?id=eq.staff_auth&select=encrypted_payload&limit=1`,
+              {
+                signal: controller.signal,
+                headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+              }
+            );
+            if (resp.ok) {
+              const rows = await resp.json().catch(() => []);
+              if (Array.isArray(rows) && rows[0]?.encrypted_payload) {
+                ciphertext = String(rows[0].encrypted_payload);
+              }
+            }
+          } else if (envSeed) {
+            const resp = await fetch(`${sbUrl}/rest/v1/rpc/get_integration_secrets_vault`, {
+              method: 'POST',
+              signal: controller.signal,
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: anonKey,
+                Authorization: `Bearer ${anonKey}`,
+              },
+              body: JSON.stringify({
+                p_id: 'staff_auth',
+                p_access_hash: getVaultAccessHash(envSeed),
+              }),
+            });
+            if (resp.ok) {
+              const data = await resp.json().catch(() => null);
+              if (typeof data === 'string' && data.startsWith('v1:')) {
+                ciphertext = data;
+              }
+            }
+          }
+          if (ciphertext) {
+            const decrypted = decryptVaultPayload(ciphertext, envSeed || seed);
+            if (decrypted) {
+              if (Array.isArray(decrypted.users) && decrypted.users.length > 0) {
+                staffAuthState.users = decrypted.users;
+              }
+              if (typeof decrypted.trackerPinHash === 'string' && decrypted.trackerPinHash) {
+                staffAuthState.trackerPinHash = decrypted.trackerPinHash;
+              }
+              lastStaffHydrateAt = Date.now();
+            }
+          }
+        } catch {
+          // Ignore vault hydration errors
+        } finally {
+          clearTimeout(timer);
+        }
+      } finally {
+        activeStaffHydratePromise = null;
+      }
+    })();
+    return activeStaffHydratePromise;
+  }
+
   function saveStaffAuthState() {
     try {
       staffAuthState.vaultKey = localFallbackVaultKey;
@@ -669,6 +844,7 @@ async function startServer() {
     } catch (e) {
       console.warn('[StaffAuth] Failed saving auth store:', e);
     }
+    persistStaffAuthToVault().catch(() => {});
   }
 
   function sanitizeStaffForClient(u: StoredStaffRecord) {
@@ -776,14 +952,16 @@ async function startServer() {
   });
 
   // 2b. Staff, CRM & Footfall Tracker Server-Side Authentication Routes
-  app.get('/api/staff/setup-status', (_req, res) => {
+  app.get('/api/staff/setup-status', async (_req, res) => {
+    await ensureStaffAuthHydrated().catch(() => {});
     return res.json({
       initialized: isStaffAuthInitialized(),
       envPasscodeConfigured: Boolean(process.env.ADMIN_PASSCODE?.trim()),
     });
   });
 
-  app.post('/api/staff/claim-admin', (req, res) => {
+  app.post('/api/staff/claim-admin', async (req, res) => {
+    await ensureStaffAuthHydrated().catch(() => {});
     if (isStaffAuthInitialized()) {
       return res.status(403).json({
         success: false,
@@ -833,6 +1011,14 @@ async function startServer() {
 
   app.post('/api/staff/login', async (req, res) => {
     try {
+      const clientIp = getClientIp(req);
+      if (!checkRateLimit('staff_login', clientIp, 15, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          success: false,
+          error: 'Too many sign-in attempts. Please wait a few minutes and try again.',
+        });
+      }
+      await ensureStaffAuthHydrated().catch(() => {});
       const { email, password, supabaseAccessToken } = req.body || {};
 
       // Option A: Exchange verified Supabase Auth JWT for a staff session token
@@ -1038,12 +1224,14 @@ async function startServer() {
   });
 
   // Footfall Tracker PIN Authentication Routes
-  app.get('/api/tracker/status', (_req, res) => {
+  app.get('/api/tracker/status', async (_req, res) => {
+    await ensureStaffAuthHydrated().catch(() => {});
     const configured = Boolean(process.env.TRACKER_PIN?.trim() || staffAuthState.trackerPinHash);
     return res.json({ configured });
   });
 
-  app.post('/api/tracker/claim-pin', (req, res) => {
+  app.post('/api/tracker/claim-pin', async (req, res) => {
+    await ensureStaffAuthHydrated().catch(() => {});
     const configured = Boolean(process.env.TRACKER_PIN?.trim() || staffAuthState.trackerPinHash);
     if (configured) {
       return res.status(403).json({ success: false, error: 'Tracker PIN is already configured.' });
@@ -1058,7 +1246,15 @@ async function startServer() {
     return res.json({ success: true, token });
   });
 
-  app.post('/api/tracker/verify', (req, res) => {
+  app.post('/api/tracker/verify', async (req, res) => {
+    const clientIp = getClientIp(req);
+    if (!checkRateLimit('tracker_verify', clientIp, 15, 10 * 60 * 1000)) {
+      return res.status(429).json({
+        success: false,
+        error: 'Too many PIN attempts. Please wait a few minutes and try again.',
+      });
+    }
+    await ensureStaffAuthHydrated().catch(() => {});
     const pin = String(req.body?.pin || '').trim();
     if (!pin) {
       return res.status(400).json({ success: false, error: 'Access PIN is required.' });
@@ -1281,6 +1477,449 @@ async function startServer() {
     }
   });
 
+  // 2c. Authenticated Server-Side Admin Database Proxy (Bypasses client anon RLS safely via serviceKey)
+  const ALLOWED_ADMIN_DB_TABLES = new Set([
+    'hotels',
+    'hotel_settings',
+    'room_categories',
+    'rooms',
+    'gallery',
+    'insights',
+    'offers',
+    'guests',
+    'bookings',
+    'booking_rooms',
+    'enquiries',
+    'invoices',
+    'invoice_items',
+    'payments',
+    'expense_categories',
+    'expenses',
+    'housekeeping_tasks',
+    'audit_logs',
+    'crm_leads',
+    'crm_lead_activities',
+    'crm_settings',
+    'crm_email_templates',
+    'crm_email_logs',
+  ]);
+  const ADMIN_ONLY_WRITE_TABLES = new Set([
+    'hotels',
+    'hotel_settings',
+    'room_categories',
+    'offers',
+    'crm_settings',
+  ]);
+
+  app.post('/api/admin/db', requireStaffAuth, async (req, res) => {
+    const actor = (req as any).staffUser;
+    const {
+      table,
+      action,
+      select,
+      filters,
+      order,
+      limit,
+      payload,
+      onConflict,
+      single,
+      maybeSingle,
+    } = req.body || {};
+
+    const tableName = String(table || '').trim();
+    const opAction = String(action || '').trim();
+    if (!ALLOWED_ADMIN_DB_TABLES.has(tableName)) {
+      return res.status(403).json({ success: false, error: 'Table access not permitted.' });
+    }
+    if (!['select', 'insert', 'upsert', 'update', 'delete'].includes(opAction)) {
+      return res.status(400).json({ success: false, error: 'Invalid database action.' });
+    }
+    if (
+      opAction !== 'select' &&
+      ADMIN_ONLY_WRITE_TABLES.has(tableName) &&
+      (!actor || !['SUPER ADMIN', 'ADMIN'].includes(String(actor.role || '').toUpperCase()))
+    ) {
+      return res.status(403).json({ success: false, error: 'Administrator role required for this configuration table.' });
+    }
+    if (
+      opAction === 'delete' &&
+      ['expenses', 'bookings', 'guests', 'invoices'].includes(tableName) &&
+      (!actor || !['SUPER ADMIN', 'ADMIN', 'ACCOUNTS'].includes(String(actor.role || '').toUpperCase()))
+    ) {
+      return res.status(403).json({ success: false, error: 'Insufficient role privileges for deletion.' });
+    }
+
+    const { url: sbUrl, serviceKey } = getServerSupabaseConfig();
+    if (!sbUrl || !serviceKey) {
+      return res.status(503).json({
+        success: false,
+        fallbackClientAllowed: true,
+        error: 'Server database service key not configured.',
+      });
+    }
+
+    try {
+      const colRe = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+      const params = new URLSearchParams();
+      if (select && typeof select === 'string') {
+        const cleanSelect = select.replace(/\s+/g, '');
+        if (/^[a-zA-Z0-9_,.*():!-]+$/.test(cleanSelect)) {
+          params.set('select', cleanSelect);
+        }
+      } else if (opAction !== 'delete') {
+        params.set('select', '*');
+      }
+
+      if (Array.isArray(filters)) {
+        for (const f of filters) {
+          const col = String(f?.col || '').trim();
+          const op = String(f?.op || 'eq').trim();
+          if (!colRe.test(col)) continue;
+          if (!['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'is', 'in'].includes(op)) continue;
+          if (op === 'in' && Array.isArray(f.val)) {
+            const safeList = f.val.map((v: any) => String(v).replace(/[(),]/g, '')).join(',');
+            params.append(col, `in.(${safeList})`);
+          } else {
+            params.append(col, `${op}.${String(f?.val ?? '')}`);
+          }
+        }
+      }
+
+      if (Array.isArray(order)) {
+        const parts: string[] = [];
+        for (const o of order) {
+          const col = String(o?.col || '').trim();
+          if (colRe.test(col)) {
+            parts.push(`${col}.${o?.ascending === false ? 'desc' : 'asc'}`);
+          }
+        }
+        if (parts.length > 0) params.set('order', parts.join(','));
+      } else if (order && typeof order === 'object' && colRe.test(String(order.col || ''))) {
+        params.set('order', `${order.col}.${order.ascending === false ? 'desc' : 'asc'}`);
+      }
+
+      if (typeof limit === 'number' && limit > 0 && limit <= 1000) {
+        params.set('limit', String(Math.floor(limit)));
+      }
+      if (opAction === 'upsert' && typeof onConflict === 'string' && /^[a-zA-Z0-9_,]+$/.test(onConflict)) {
+        params.set('on_conflict', onConflict);
+      }
+
+      const methodMap: Record<string, string> = {
+        select: 'GET',
+        insert: 'POST',
+        upsert: 'POST',
+        update: 'PATCH',
+        delete: 'DELETE',
+      };
+      const preferParts: string[] = [];
+      if (opAction === 'upsert') preferParts.push('resolution=merge-duplicates');
+      if (opAction !== 'select') preferParts.push('return=representation');
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+      };
+      if (preferParts.length > 0) headers.Prefer = preferParts.join(',');
+      if (single) headers.Accept = 'application/vnd.pgrst.object+json';
+
+      const qs = params.toString();
+      const targetUrl = `${sbUrl}/rest/v1/${tableName}${qs ? `?${qs}` : ''}`;
+      const resp = await fetch(targetUrl, {
+        method: methodMap[opAction],
+        headers,
+        body: opAction === 'select' || opAction === 'delete' ? undefined : JSON.stringify(payload),
+      });
+
+      const rawText = await resp.text();
+      let parsed: any = null;
+      try {
+        parsed = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        parsed = rawText;
+      }
+
+      if (!resp.ok) {
+        return res.status(resp.status).json({
+          success: false,
+          error: parsed?.message || parsed?.error || `Database ${opAction} failed (${resp.status})`,
+          details: parsed,
+        });
+      }
+
+      let finalData = parsed;
+      if (maybeSingle && Array.isArray(parsed)) {
+        finalData = parsed[0] || null;
+      }
+      return res.json({ success: true, data: finalData });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Admin DB proxy failed.' });
+    }
+  });
+
+  // 2d. Server-Verified Booking Creation Endpoint
+  app.post('/api/bookings/create', async (req, res) => {
+    try {
+      const { url: sbUrl, serviceKey } = getServerSupabaseConfig();
+      if (!sbUrl || !serviceKey) {
+        return res.status(503).json({
+          success: false,
+          fallbackClientAllowed: true,
+          error: 'Server database service key not configured.',
+        });
+      }
+
+      const staffPayload = verifySessionToken(extractBearerToken(req));
+      const isStaffActor = Boolean(staffPayload && staffPayload.scope === 'staff');
+
+      const {
+        hotelId,
+        guestName,
+        guestEmail,
+        guestPhone,
+        checkInDate,
+        checkOutDate,
+        adults,
+        children,
+        categoryId,
+        roomId,
+        ratePerNight,
+        source,
+        promoCode,
+        discountAmount,
+        specialRequests,
+        paymentStatus,
+        paidAmount,
+        paymentReference,
+        paymentProofToken,
+      } = req.body || {};
+
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (!uuidRe.test(String(hotelId || ''))) {
+        return res.status(400).json({ success: false, error: 'Valid hotel ID is required.' });
+      }
+      const cleanName = String(guestName || '').trim();
+      const cleanEmail = String(guestEmail || '').trim();
+      const cleanPhone = String(guestPhone || '').trim();
+      if (!cleanName || cleanName.length < 2 || !cleanPhone) {
+        return res.status(400).json({ success: false, error: 'Guest name and phone number are required.' });
+      }
+      if (cleanEmail && !isValidSingleEmail(cleanEmail)) {
+        return res.status(400).json({ success: false, error: 'Valid email address is required.' });
+      }
+
+      const inDate = new Date(String(checkInDate || ''));
+      const outDate = new Date(String(checkOutDate || ''));
+      if (Number.isNaN(inDate.getTime()) || Number.isNaN(outDate.getTime()) || outDate <= inDate) {
+        return res.status(400).json({ success: false, error: 'Check-out date must be after check-in date.' });
+      }
+      const nights = Math.max(1, Math.round((outDate.getTime() - inDate.getTime()) / (1000 * 60 * 60 * 24)));
+      if (nights > 90) {
+        return res.status(400).json({ success: false, error: 'Stay duration cannot exceed 90 nights.' });
+      }
+
+      const requestedPaid = Number(paidAmount || 0);
+      const requestedStatus = String(paymentStatus || 'Pending');
+      if (!isStaffActor && (requestedStatus === 'Paid' || requestedPaid > 0)) {
+        const proofPayload = verifySessionToken(paymentProofToken);
+        if (
+          !proofPayload ||
+          proofPayload.scope !== 'payment_proof' ||
+          (paymentReference && proofPayload.paymentId !== paymentReference) ||
+          Number(proofPayload.amountPaise || 0) < Math.round(requestedPaid * 100) - 100
+        ) {
+          return res.status(400).json({
+            success: false,
+            error: 'Verified online payment proof is required before confirming a Paid booking.',
+          });
+        }
+      }
+
+      const cleanRate = Number(ratePerNight || 0);
+      if (!Number.isFinite(cleanRate) || cleanRate <= 0) {
+        return res.status(400).json({ success: false, error: 'Valid room rate is required.' });
+      }
+
+      const sbHeaders = {
+        'Content-Type': 'application/json',
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+      };
+
+      // Validate discount if promoCode used by unauthenticated public guest
+      let verifiedDiscount = Math.max(0, Number(discountAmount || 0));
+      if (!isStaffActor && verifiedDiscount > 0 && promoCode) {
+        const offerResp = await fetch(
+          `${sbUrl}/rest/v1/offers?hotel_id=eq.${encodeURIComponent(hotelId)}&promo_code=eq.${encodeURIComponent(
+            String(promoCode).trim().toUpperCase()
+          )}&is_active=eq.true&limit=1`,
+          { headers: sbHeaders }
+        );
+        const offers = offerResp.ok ? await offerResp.json().catch(() => []) : [];
+        const matchedOffer = Array.isArray(offers) ? offers[0] : null;
+        if (!matchedOffer) {
+          verifiedDiscount = 0;
+        }
+      }
+
+      const roomCharges = Math.round(cleanRate * nights);
+      verifiedDiscount = Math.min(roomCharges, verifiedDiscount);
+      const taxableAmount = Math.max(0, roomCharges - verifiedDiscount);
+      const netPerNight = nights > 0 ? taxableAmount / nights : cleanRate;
+
+      // Compute GST slab using hotel settings / default Indian GST hotel tariff rule
+      let gstRate = netPerNight > 7500 ? 18 : 5;
+      if (taxableAmount <= 0) gstRate = 0;
+      const taxAmount = Math.round((taxableAmount * gstRate) / 100);
+      const totalAmount = taxableAmount + taxAmount;
+
+      // 1. Find or create guest record
+      const nameParts = cleanName.split(/\s+/);
+      const firstName = nameParts[0] || 'Guest';
+      const lastName = nameParts.slice(1).join(' ');
+      let guestId: string | null = null;
+
+      const existingGuestResp = await fetch(
+        `${sbUrl}/rest/v1/guests?hotel_id=eq.${encodeURIComponent(hotelId)}&phone=eq.${encodeURIComponent(
+          cleanPhone
+        )}&select=id&limit=1`,
+        { headers: sbHeaders }
+      );
+      const existingGuests = existingGuestResp.ok ? await existingGuestResp.json().catch(() => []) : [];
+      if (Array.isArray(existingGuests) && existingGuests[0]?.id) {
+        guestId = existingGuests[0].id;
+      } else {
+        const newGuestResp = await fetch(`${sbUrl}/rest/v1/guests`, {
+          method: 'POST',
+          headers: { ...sbHeaders, Prefer: 'return=representation' },
+          body: JSON.stringify([
+            {
+              hotel_id: hotelId,
+              first_name: firstName,
+              last_name: lastName,
+              phone: cleanPhone,
+              email: cleanEmail || null,
+            },
+          ]),
+        });
+        const newGuests = newGuestResp.ok ? await newGuestResp.json().catch(() => []) : [];
+        if (Array.isArray(newGuests) && newGuests[0]?.id) {
+          guestId = newGuests[0].id;
+        }
+      }
+
+      // 2. Pick an available room if categoryId given and no explicit roomId
+      let assignedRoomId = uuidRe.test(String(roomId || '')) ? String(roomId) : null;
+      if (!assignedRoomId && uuidRe.test(String(categoryId || ''))) {
+        const overlapResp = await fetch(
+          `${sbUrl}/rest/v1/bookings?hotel_id=eq.${encodeURIComponent(
+            hotelId
+          )}&status=in.(Confirmed,Checked-In)&check_in_date=lt.${encodeURIComponent(
+            checkOutDate
+          )}&check_out_date=gt.${encodeURIComponent(checkInDate)}&select=booking_rooms(room_id)`,
+          { headers: sbHeaders }
+        );
+        const overlaps = overlapResp.ok ? await overlapResp.json().catch(() => []) : [];
+        const bookedIds = new Set<string>();
+        if (Array.isArray(overlaps)) {
+          overlaps.forEach((b: any) => {
+            b?.booking_rooms?.forEach((br: any) => {
+              if (br?.room_id) bookedIds.add(br.room_id);
+            });
+          });
+        }
+
+        const availResp = await fetch(
+          `${sbUrl}/rest/v1/rooms?hotel_id=eq.${encodeURIComponent(hotelId)}&category_id=eq.${encodeURIComponent(
+            String(categoryId)
+          )}&status=not.in.(%22Out%20of%20Order%22,%22Maintenance%22)&select=id`,
+          { headers: sbHeaders }
+        );
+        const availRooms = availResp.ok ? await availResp.json().catch(() => []) : [];
+        const freeRoom = Array.isArray(availRooms) ? availRooms.find((r: any) => !bookedIds.has(r.id)) : null;
+        if (freeRoom?.id) assignedRoomId = freeRoom.id;
+      }
+
+      const bookingRef = `SM-${Math.floor(100000 + crypto.randomInt(0, 900000))}`;
+      const finalSpecialRequests = paymentReference
+        ? `${specialRequests ? `${String(specialRequests).trim()} | ` : ''}Razorpay Payment ID: ${paymentReference}`
+        : specialRequests
+        ? String(specialRequests).trim()
+        : null;
+
+      const bookingResp = await fetch(`${sbUrl}/rest/v1/bookings`, {
+        method: 'POST',
+        headers: { ...sbHeaders, Prefer: 'return=representation' },
+        body: JSON.stringify([
+          {
+            hotel_id: hotelId,
+            booking_reference: bookingRef,
+            guest_id: guestId,
+            guest_name: cleanName,
+            guest_email: cleanEmail || null,
+            guest_phone: cleanPhone,
+            check_in_date: String(checkInDate),
+            check_out_date: String(checkOutDate),
+            adults: Math.max(1, Number(adults || 2)),
+            children: Math.max(0, Number(children || 0)),
+            status: 'Confirmed',
+            source: isStaffActor && source ? source : 'Website',
+            total_room_charges: roomCharges,
+            tax_amount: taxAmount,
+            discount_amount: verifiedDiscount,
+            total_amount: totalAmount,
+            paid_amount: Math.max(0, requestedPaid),
+            payment_status: ['Pending', 'Partial', 'Paid'].includes(requestedStatus) ? requestedStatus : 'Pending',
+            promo_code: promoCode ? String(promoCode).trim().toUpperCase() : null,
+            special_requests: finalSpecialRequests,
+          },
+        ]),
+      });
+
+      const createdBookings = await bookingResp.json().catch(() => []);
+      if (!bookingResp.ok || !Array.isArray(createdBookings) || !createdBookings[0]) {
+        return res.status(bookingResp.status || 500).json({
+          success: false,
+          error: (createdBookings as any)?.message || 'Failed to save booking record.',
+        });
+      }
+      const booking = createdBookings[0];
+
+      await fetch(`${sbUrl}/rest/v1/booking_rooms`, {
+        method: 'POST',
+        headers: sbHeaders,
+        body: JSON.stringify([
+          {
+            booking_id: booking.id,
+            room_id: assignedRoomId,
+            category_id: uuidRe.test(String(categoryId || '')) ? String(categoryId) : null,
+            rate_per_night: cleanRate,
+          },
+        ]),
+      }).catch(() => {});
+
+      await fetch(`${sbUrl}/rest/v1/audit_logs`, {
+        method: 'POST',
+        headers: sbHeaders,
+        body: JSON.stringify([
+          {
+            hotel_id: hotelId,
+            action: `New Booking Created (${bookingRef}) for ${cleanName}`,
+            entity: 'Booking',
+            entity_id: booking.id,
+            details: { ref: bookingRef, total: totalAmount },
+            user_name: isStaffActor ? staffPayload?.user?.full_name || 'Staff' : 'Website Guest',
+          },
+        ]),
+      }).catch(() => {});
+
+      return res.json({ success: true, booking });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Booking creation failed.' });
+    }
+  });
+
   // Helper to resolve Razorpay credentials exclusively from server environment / encrypted DB vault
   function resolveRazorpayCredentials(body?: any): { keyId: string; keySecret: string } {
     const keyId = (
@@ -1475,11 +2114,11 @@ async function startServer() {
     }
   });
 
-  // 3c. Secure Server-Side Payment Verification (Razorpay HMAC-SHA256)
+  // 3c. Secure Server-Side Payment Verification (Razorpay HMAC-SHA256 + Status Check)
   app.post('/api/payments/verify', async (req, res) => {
     await ensureSecretsHydrated().catch(() => {});
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
-    const { keySecret } = resolveRazorpayCredentials(req.body);
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, amount } = req.body || {};
+    const { keyId, keySecret } = resolveRazorpayCredentials(req.body);
 
     if (!keySecret) {
       return res.status(503).json({
@@ -1506,10 +2145,34 @@ async function startServer() {
         String(razorpay_signature).toLowerCase()
       );
 
-      if (isMatch) {
-        return res.json({ verified: true, paymentId: razorpay_payment_id });
+      if (!isMatch) {
+        return res.status(400).json({ verified: false, error: 'Invalid payment signature. Verification failed.' });
       }
-      return res.status(400).json({ verified: false, error: 'Invalid payment signature. Verification failed.' });
+
+      if (keyId) {
+        const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+        const statusRes = await fetch(
+          `https://api.razorpay.com/v1/payments/${encodeURIComponent(String(razorpay_payment_id))}`,
+          { headers: { Authorization: `Basic ${auth}` } }
+        );
+        if (!statusRes.ok) {
+          return res.status(502).json({
+            verified: false,
+            error: 'Unable to confirm payment status with Razorpay API.',
+          });
+        }
+        const paymentInfo: any = await statusRes.json().catch(() => ({}));
+        const paidPaise = Number(paymentInfo?.amount || 0);
+        const expectedPaise = amount ? Math.round(Number(amount)) : 0;
+        if (!['captured', 'authorized'].includes(String(paymentInfo?.status || '')) || (expectedPaise > 0 && paidPaise < expectedPaise)) {
+          return res.status(400).json({
+            verified: false,
+            error: 'Payment not captured/authorized or amount mismatch.',
+          });
+        }
+      }
+
+      return res.json({ verified: true, paymentId: razorpay_payment_id });
     } catch (err: any) {
       return res.status(500).json({ verified: false, error: err.message || 'Signature verification failed' });
     }
@@ -1592,13 +2255,30 @@ async function startServer() {
   // Send Verification OTP to Guest Email (never returns OTP in response)
   app.post('/api/auth/send-verification-otp', async (req, res) => {
     try {
+      const clientIp = getClientIp(req);
+      if (!checkRateLimit('otp_send_ip', clientIp, 8, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          success: false,
+          emailSent: false,
+          error: 'Too many OTP requests from this network. Please wait a few minutes or use Google Sign-In.',
+        });
+      }
+
       await ensureSecretsHydrated().catch(() => {});
-      const { email, guestName, emailConfig } = req.body || {};
+      const { email, guestName } = req.body || {};
       if (!isValidSingleEmail(email)) {
         return res.status(400).json({ success: false, error: 'Valid email address is required.' });
       }
 
       const cleanEmail = String(email).toLowerCase().trim();
+      if (!checkRateLimit('otp_send_email', cleanEmail, 4, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          success: false,
+          emailSent: false,
+          error: 'Verification codes were recently sent to this email. Please check your inbox or wait a few minutes.',
+        });
+      }
+
       const otpCode = crypto.randomInt(100000, 1000000).toString();
       const expiresAt = Date.now() + 10 * 60 * 1000;
       const jti = crypto.randomBytes(12).toString('hex');
@@ -1613,7 +2293,7 @@ async function startServer() {
       });
 
       const rawSender =
-        emailConfig?.sender_email || integrationSecrets.gmailUser || process.env.GMAIL_USER || 'sunmoonsuites@gmail.com';
+        integrationSecrets.gmailUser || process.env.GMAIL_USER || 'sunmoonsuites@gmail.com';
       const senderEmail = isValidSingleEmail(rawSender) ? String(rawSender).trim() : 'sunmoonsuites@gmail.com';
       const cleanPassword = (
         integrationSecrets.gmailAppPassword ||
@@ -1623,7 +2303,7 @@ async function startServer() {
         .trim()
         .replace(/\s+/g, '');
       const senderName = stripHeaderInjection(
-        emailConfig?.sender_name || integrationSecrets.senderName || 'Sun Moon Suites',
+        integrationSecrets.senderName || 'Sun Moon Suites',
         80
       ) || 'Sun Moon Suites';
       const brevoKey = (integrationSecrets.brevoApiKey || process.env.BREVO_API_KEY || '').trim();
@@ -1985,7 +2665,9 @@ async function startServer() {
   // 3b. Unique Visitor Counter Endpoints
   // Anti-refresh rule: keeps track of counted visitor IDs so page refreshes never increment count
   const VISITOR_STORE_FILE = path.join(process.cwd(), '.visitor_counter.json');
+  const CANONICAL_HOTEL_ID = 'ca8ca4c4-d493-490f-8d30-774e8fca42b6';
   let currentVisitorCount = 3480;
+  let visitorsHydratedFromDb = false;
   const countedVisitorIds = new Set<string>();
 
   try {
@@ -2013,11 +2695,70 @@ async function startServer() {
     }
   }
 
-  app.get('/api/visitors/count', (_req, res) => {
+  async function hydrateVisitorsFromSupabase(): Promise<void> {
+    if (visitorsHydratedFromDb) return;
+    visitorsHydratedFromDb = true;
+    const { url: sbUrl, anonKey, serviceKey } = getServerSupabaseConfig();
+    const readKey = serviceKey || anonKey;
+    if (!sbUrl || !readKey) return;
+    try {
+      const resp = await fetch(
+        `${sbUrl}/rest/v1/hotel_settings?hotel_id=eq.${CANONICAL_HOTEL_ID}&select=social_links&limit=1`,
+        { headers: { apikey: readKey, Authorization: `Bearer ${readKey}` } }
+      );
+      if (resp.ok) {
+        const rows = await resp.json().catch(() => []);
+        const dbCount = Number(rows?.[0]?.social_links?.visitor_stats?.count || 0);
+        if (dbCount > currentVisitorCount) {
+          currentVisitorCount = dbCount;
+          saveVisitorStore();
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function persistVisitorCountToSupabase(count: number): Promise<void> {
+    const { url: sbUrl, serviceKey } = getServerSupabaseConfig();
+    if (!sbUrl || !serviceKey) return;
+    try {
+      const resp = await fetch(
+        `${sbUrl}/rest/v1/hotel_settings?hotel_id=eq.${CANONICAL_HOTEL_ID}&select=id,social_links&limit=1`,
+        { headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` } }
+      );
+      if (!resp.ok) return;
+      const rows = await resp.json().catch(() => []);
+      const row = Array.isArray(rows) ? rows[0] : null;
+      if (!row?.id) return;
+      const soc = row.social_links && typeof row.social_links === 'object' ? { ...row.social_links } : {};
+      soc.visitor_stats = {
+        baseline: 3480,
+        count,
+        updated_at: new Date().toISOString(),
+      };
+      await fetch(`${sbUrl}/rest/v1/hotel_settings?id=eq.${encodeURIComponent(row.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({ social_links: soc, updated_at: new Date().toISOString() }),
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  app.get('/api/visitors/count', async (_req, res) => {
+    await hydrateVisitorsFromSupabase().catch(() => {});
     return res.json({ count: currentVisitorCount });
   });
 
-  app.post('/api/visitors/record', (req, res) => {
+  app.post('/api/visitors/record', async (req, res) => {
+    await hydrateVisitorsFromSupabase().catch(() => {});
     const { visitorId } = req.body || {};
     if (visitorId && typeof visitorId === 'string' && visitorId.length > 3) {
       const cleanId = visitorId.trim();
@@ -2025,6 +2766,7 @@ async function startServer() {
         countedVisitorIds.add(cleanId);
         currentVisitorCount += 1;
         saveVisitorStore();
+        persistVisitorCountToSupabase(currentVisitorCount).catch(() => {});
       }
     }
     return res.json({ count: currentVisitorCount });
@@ -2462,7 +3204,8 @@ async function startServer() {
         if (
           !proofPayload ||
           proofPayload.scope !== 'payment_proof' ||
-          (paymentReference && proofPayload.paymentId !== paymentReference)
+          (paymentReference && proofPayload.paymentId !== paymentReference) ||
+          Number(proofPayload.amountPaise || 0) < Math.round(requestedPaid * 100) - 100
         ) {
           return res.status(400).json({
             success: false,
@@ -3243,6 +3986,23 @@ For each photo, return an object with:
     const allowedTypes = new Set(['checkin', 'enquiry', 'maintenance']);
     if (!allowedTypes.has(incoming.type)) {
       return res.status(400).json({ error: 'Invalid notification type' });
+    }
+
+    const staffPayload = verifySessionToken(extractBearerToken(req));
+    const isStaffActor = Boolean(staffPayload && staffPayload.scope === 'staff');
+
+    if ((incoming.type === 'checkin' || incoming.type === 'maintenance') && !isStaffActor) {
+      return res.status(401).json({ error: 'Authentication required to emit staff operational alerts.' });
+    }
+
+    if (incoming.type === 'enquiry' && !isStaffActor) {
+      const clientIp = getClientIp(req);
+      if (!checkRateLimit('public_enquiry_notif', clientIp, 6, 10 * 60 * 1000)) {
+        return res.status(429).json({ error: 'Too many enquiry notifications. Please wait a moment.' });
+      }
+      if (!incoming.meta?.guestName && !incoming.meta?.contact) {
+        return res.status(400).json({ error: 'Guest contact information is required for enquiry alerts.' });
+      }
     }
 
     const allowedTabs = new Set(['frontdesk', 'enquiries', 'housekeeping', 'reservations']);

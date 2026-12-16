@@ -187,7 +187,9 @@ export const InsightArticlePage: React.FC<InsightArticlePageProps> = ({
     <div className="bg-stone-50 pb-20">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(articleSchema) }}
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(articleSchema).replace(/</g, '\\u003c'),
+        }}
       />
 
       {/* Breadcrumb Bar */}

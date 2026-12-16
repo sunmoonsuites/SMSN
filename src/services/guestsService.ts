@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { Guest, Booking } from '../types';
 import { logAction } from './auditService';
 
@@ -30,6 +31,31 @@ function saveLocalGuest(guest: Guest) {
 export async function getGuests(hotelId: string, searchTerm: string = ''): Promise<Guest[]> {
   const localGuests = getLocalGuests(hotelId);
   const supabase = getSupabase();
+
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction<Guest[]>({
+      table: 'guests',
+      action: 'select',
+      select: '*',
+      filters: [{ col: 'hotel_id', op: 'eq', val: hotelId }],
+      order: { col: 'created_at', ascending: false },
+    });
+    if (proxyRes.ok && Array.isArray(proxyRes.data)) {
+      let dbGuests = proxyRes.data;
+      if (searchTerm.trim()) {
+        const s = searchTerm.trim().toLowerCase();
+        dbGuests = dbGuests.filter((g) =>
+          `${g.first_name || ''} ${g.last_name || ''} ${g.phone || ''} ${g.email || ''}`
+            .toLowerCase()
+            .includes(s)
+        );
+      }
+      const dbPhones = new Set(dbGuests.map((g) => g.phone));
+      return [...dbGuests, ...localGuests.filter((lg) => !dbPhones.has(lg.phone))];
+    }
+    if (!proxyRes.fallbackAllowed) return localGuests;
+  }
+
   if (!supabase) return localGuests;
 
   try {
@@ -71,7 +97,23 @@ export async function findOrCreateGuest(
 
   let existing: Guest | null = null;
 
-  if (supabase) {
+  if (hasStaffToken()) {
+    const proxyCheck = await adminDbAction<Guest | null>({
+      table: 'guests',
+      action: 'select',
+      select: '*',
+      filters: [
+        { col: 'hotel_id', op: 'eq', val: hotelId },
+        { col: 'phone', op: 'eq', val: trimmedPhone },
+      ],
+      maybeSingle: true,
+    });
+    if (proxyCheck.ok && proxyCheck.data) {
+      existing = proxyCheck.data;
+    }
+  }
+
+  if (!existing && supabase) {
     try {
       // Check if guest exists with this phone number in this hotel
       const { data, error } = await supabase
@@ -101,11 +143,23 @@ export async function findOrCreateGuest(
     if (guestData.id_number && !existing.id_number) updates.id_number = guestData.id_number;
 
     if (Object.keys(updates).length > 0) {
-      if (supabase && !existing.id.startsWith('local-')) {
-        try {
-          await supabase.from('guests').update(updates).eq('id', existing.id);
-        } catch (updateErr) {
-          console.warn('Could not update guest in Supabase:', updateErr);
+      if (!existing.id.startsWith('local-')) {
+        let updatedViaProxy = false;
+        if (hasStaffToken()) {
+          const proxyUpd = await adminDbAction({
+            table: 'guests',
+            action: 'update',
+            filters: [{ col: 'id', op: 'eq', val: existing.id }],
+            payload: updates,
+          });
+          if (proxyUpd.ok) updatedViaProxy = true;
+        }
+        if (!updatedViaProxy && supabase) {
+          try {
+            await supabase.from('guests').update(updates).eq('id', existing.id);
+          } catch (updateErr) {
+            console.warn('Could not update guest in Supabase:', updateErr);
+          }
         }
       }
       const merged = { ...existing, ...updates } as Guest;
@@ -128,7 +182,24 @@ export async function findOrCreateGuest(
     state: guestData.state?.trim() || null,
   };
 
-  // Insert new guest into Supabase
+  // Insert new guest via admin proxy or Supabase
+  if (hasStaffToken()) {
+    const proxyIns = await adminDbAction<Guest>({
+      table: 'guests',
+      action: 'insert',
+      select: '*',
+      single: true,
+      payload: [guestPayload],
+    });
+    if (proxyIns.ok && proxyIns.data) {
+      saveLocalGuest(proxyIns.data);
+      try {
+        await logAction(hotelId, `Registered New Guest: ${guestData.first_name} ${guestData.last_name}`, 'Guest', proxyIns.data.id);
+      } catch {}
+      return proxyIns.data;
+    }
+  }
+
   if (supabase) {
     try {
       const { data: newGuest, error } = await supabase
@@ -189,14 +260,34 @@ export async function updateGuest(
 ): Promise<{ success: boolean; error?: string }> {
   const supabase = getSupabase();
 
-  if (id.startsWith('local-') || !supabase) {
+  if (id.startsWith('local-') || (!supabase && !hasStaffToken())) {
     const local = getLocalGuests(hotelId).find((g) => g.id === id);
     if (local) {
       saveLocalGuest({ ...local, ...updates });
       return { success: true };
     }
-    if (!supabase) return { success: false, error: 'Database configuration required' };
+    if (!supabase && !hasStaffToken()) return { success: false, error: 'Database configuration required' };
   }
+
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction({
+      table: 'guests',
+      action: 'update',
+      filters: [{ col: 'id', op: 'eq', val: id }],
+      payload: updates,
+    });
+    if (proxyRes.ok) {
+      try {
+        await logAction(hotelId, `Updated Guest Profile`, 'Guest', id, updates);
+      } catch {}
+      return { success: true };
+    }
+    if (!proxyRes.fallbackAllowed) {
+      return { success: false, error: proxyRes.error };
+    }
+  }
+
+  if (!supabase) return { success: false, error: 'Database configuration required' };
 
   try {
     const { error } = await supabase.from('guests').update(updates).eq('id', id);
@@ -214,6 +305,20 @@ export async function updateGuest(
 }
 
 export async function getGuestBookings(guestId: string): Promise<Booking[]> {
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction<Booking[]>({
+      table: 'bookings',
+      action: 'select',
+      select: '*, booking_rooms(*, room:rooms(*), category:room_categories(*))',
+      filters: [{ col: 'guest_id', op: 'eq', val: guestId }],
+      order: { col: 'check_in_date', ascending: false },
+    });
+    if (proxyRes.ok && Array.isArray(proxyRes.data)) {
+      return proxyRes.data;
+    }
+    if (!proxyRes.fallbackAllowed) return [];
+  }
+
   const supabase = getSupabase();
   if (!supabase) return [];
 

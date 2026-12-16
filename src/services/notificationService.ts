@@ -254,7 +254,10 @@ export async function emitPMSNotification(params: {
   try {
     await fetch('/api/notifications', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
       body: JSON.stringify(newNotif),
     });
   } catch {

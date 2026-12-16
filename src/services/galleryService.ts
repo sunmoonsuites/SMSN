@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { GalleryItem, RoomCategory } from '../types';
 import { logAction } from './auditService';
 import { getStaffAuthHeaders } from '../lib/authSession';
@@ -104,9 +105,22 @@ export async function getGalleryItems(hotelId: string): Promise<GalleryItem[]> {
                 sort_order: item.sort_order ?? idx + 1,
                 is_featured: Boolean(item.is_featured),
               }));
-              const { data: seeded } = await supabase.from('gallery').insert(seedRows).select('*');
+              let seeded: GalleryItem[] | null = null;
+              if (hasStaffToken()) {
+                const proxyRes = await adminDbAction<GalleryItem[]>({
+                  table: 'gallery',
+                  action: 'insert',
+                  select: '*',
+                  payload: seedRows,
+                });
+                if (proxyRes.ok && Array.isArray(proxyRes.data)) seeded = proxyRes.data;
+              }
+              if (!seeded) {
+                const { data: sbSeeded } = await supabase.from('gallery').insert(seedRows).select('*');
+                if (sbSeeded) seeded = sbSeeded as GalleryItem[];
+              }
               if (seeded && seeded.length > 0) {
-                const cleaned = (seeded as GalleryItem[]).map((g) => ({
+                const cleaned = seeded.map((g) => ({
                   ...g,
                   image_url: resolveZeroEgressImageUrl(g.image_url),
                 }));
@@ -154,14 +168,29 @@ export async function addGalleryItem(
     try {
       const resolvedHotelId = await resolveSupabaseHotelId(itemData.hotel_id);
       if (resolvedHotelId) {
-        const { data: inserted } = await supabase
-          .from('gallery')
-          .insert([{ ...itemData, hotel_id: resolvedHotelId }])
-          .select('*')
-          .single();
+        const rowPayload = [{ ...itemData, hotel_id: resolvedHotelId }];
+        let inserted: GalleryItem | null = null;
+        if (hasStaffToken()) {
+          const proxyRes = await adminDbAction<GalleryItem>({
+            table: 'gallery',
+            action: 'insert',
+            select: '*',
+            single: true,
+            payload: rowPayload,
+          });
+          if (proxyRes.ok && proxyRes.data) inserted = proxyRes.data;
+        }
+        if (!inserted) {
+          const { data: sbInserted } = await supabase
+            .from('gallery')
+            .insert(rowPayload)
+            .select('*')
+            .single();
+          if (sbInserted) inserted = sbInserted as GalleryItem;
+        }
 
         if (inserted) {
-          newItem = inserted as GalleryItem;
+          newItem = inserted;
         }
       }
     } catch (e) {
@@ -215,13 +244,26 @@ export async function addMultipleGalleryItems(
           hotel_id: resolvedHotelId,
         }));
 
-        const { data: inserted, error } = await supabase
-          .from('gallery')
-          .insert(payload)
-          .select('*');
+        let inserted: GalleryItem[] | null = null;
+        if (hasStaffToken()) {
+          const proxyRes = await adminDbAction<GalleryItem[]>({
+            table: 'gallery',
+            action: 'insert',
+            select: '*',
+            payload,
+          });
+          if (proxyRes.ok && Array.isArray(proxyRes.data)) inserted = proxyRes.data;
+        }
+        if (!inserted) {
+          const { data: sbInserted, error } = await supabase
+            .from('gallery')
+            .insert(payload)
+            .select('*');
+          if (!error && sbInserted) inserted = sbInserted as GalleryItem[];
+        }
 
-        if (!error && inserted && inserted.length > 0) {
-          newItems = inserted as GalleryItem[];
+        if (inserted && inserted.length > 0) {
+          newItems = inserted;
         }
       }
     } catch (e) {
@@ -265,14 +307,37 @@ export async function deleteGalleryItem(
   if (supabase) {
     try {
       const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
-      if (isValidUuid(id)) {
-        await supabase.from('gallery').delete().eq('id', id);
-      } else if (resolvedHotelId && targetItem?.image_url) {
-        await supabase
-          .from('gallery')
-          .delete()
-          .eq('hotel_id', resolvedHotelId)
-          .eq('image_url', targetItem.image_url);
+      let handled = false;
+      if (hasStaffToken()) {
+        if (isValidUuid(id)) {
+          const proxyRes = await adminDbAction({
+            table: 'gallery',
+            action: 'delete',
+            filters: [{ col: 'id', op: 'eq', val: id }],
+          });
+          if (proxyRes.ok) handled = true;
+        } else if (resolvedHotelId && targetItem?.image_url) {
+          const proxyRes = await adminDbAction({
+            table: 'gallery',
+            action: 'delete',
+            filters: [
+              { col: 'hotel_id', op: 'eq', val: resolvedHotelId },
+              { col: 'image_url', op: 'eq', val: targetItem.image_url },
+            ],
+          });
+          if (proxyRes.ok) handled = true;
+        }
+      }
+      if (!handled) {
+        if (isValidUuid(id)) {
+          await supabase.from('gallery').delete().eq('id', id);
+        } else if (resolvedHotelId && targetItem?.image_url) {
+          await supabase
+            .from('gallery')
+            .delete()
+            .eq('hotel_id', resolvedHotelId)
+            .eq('image_url', targetItem.image_url);
+        }
       }
     } catch (e) {
       console.warn(e);
@@ -536,21 +601,45 @@ export async function updateGalleryItemCaption(
       const updatePayload: Record<string, unknown> = { caption: cleanCaption };
       if (category) updatePayload.category = category;
 
-      if (isValidUuid(id)) {
-        await supabase.from('gallery').update(updatePayload).eq('id', id);
+      let handled = false;
+      if (hasStaffToken()) {
+        if (isValidUuid(id)) {
+          const proxyRes = await adminDbAction({
+            table: 'gallery',
+            action: 'update',
+            filters: [{ col: 'id', op: 'eq', val: id }],
+            payload: updatePayload,
+          });
+          if (proxyRes.ok) handled = true;
+        }
+        if (targetItem?.image_url) {
+          const proxyRes = await adminDbAction({
+            table: 'gallery',
+            action: 'update',
+            filters: [{ col: 'image_url', op: 'eq', val: targetItem.image_url }],
+            payload: updatePayload,
+          });
+          if (proxyRes.ok) handled = true;
+        }
       }
-      if (targetItem?.image_url) {
-        // Also keep any duplicate rows for the same image_url in sync
-        await supabase
-          .from('gallery')
-          .update(updatePayload)
-          .eq('image_url', targetItem.image_url);
-      } else if (resolvedHotelId && targetItem?.image_url) {
-        await supabase
-          .from('gallery')
-          .update(updatePayload)
-          .eq('hotel_id', resolvedHotelId)
-          .eq('image_url', targetItem.image_url);
+
+      if (!handled) {
+        if (isValidUuid(id)) {
+          await supabase.from('gallery').update(updatePayload).eq('id', id);
+        }
+        if (targetItem?.image_url) {
+          // Also keep any duplicate rows for the same image_url in sync
+          await supabase
+            .from('gallery')
+            .update(updatePayload)
+            .eq('image_url', targetItem.image_url);
+        } else if (resolvedHotelId && targetItem?.image_url) {
+          await supabase
+            .from('gallery')
+            .update(updatePayload)
+            .eq('hotel_id', resolvedHotelId)
+            .eq('image_url', targetItem.image_url);
+        }
       }
     } catch (e) {
       console.warn('Supabase gallery caption update skipped:', e);
@@ -624,6 +713,15 @@ export async function reorderGalleryItemsInCategory(
         sameCatIndices.map(async (globalIdx) => {
           const updatedItem = reindexed[globalIdx];
           if (isValidUuid(updatedItem.id)) {
+            if (hasStaffToken()) {
+              const proxyRes = await adminDbAction({
+                table: 'gallery',
+                action: 'update',
+                filters: [{ col: 'id', op: 'eq', val: updatedItem.id }],
+                payload: { sort_order: updatedItem.sort_order },
+              });
+              if (proxyRes.ok) return;
+            }
             await supabase
               .from('gallery')
               .update({ sort_order: updatedItem.sort_order })
@@ -759,6 +857,15 @@ export async function aiOptimizeAllGalleryCaptions(
             category: item.category,
           };
           if (isValidUuid(item.id)) {
+            if (hasStaffToken()) {
+              const proxyRes = await adminDbAction({
+                table: 'gallery',
+                action: 'update',
+                filters: [{ col: 'id', op: 'eq', val: item.id }],
+                payload: updatePayload,
+              });
+              if (proxyRes.ok) return;
+            }
             await supabase.from('gallery').update(updatePayload).eq('id', item.id);
           }
         })

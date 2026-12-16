@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { BanquetEnquiry } from '../types';
 import { isValidUuid, resolveSupabaseHotelId } from './hotelService';
 
@@ -138,12 +139,27 @@ export async function updateBanquetEnquiryStatus(
   const updated = current.map((e) => (e.id === id ? { ...e, status } : e));
   saveStoredEnquiries(updated);
 
-  const supabase = getSupabase();
-  if (supabase && isValidUuid(id)) {
-    try {
-      await supabase.from('enquiries').update({ status }).eq('id', id);
-    } catch (e) {
-      console.warn(e);
+  if (isValidUuid(id)) {
+    let handled = false;
+    if (hasStaffToken()) {
+      const proxyRes = await adminDbAction({
+        table: 'enquiries',
+        action: 'update',
+        filters: [{ col: 'id', op: 'eq', val: id }],
+        payload: { status },
+      });
+      if (proxyRes.ok) handled = true;
+    }
+
+    if (!handled) {
+      const supabase = getSupabase();
+      if (supabase) {
+        try {
+          await supabase.from('enquiries').update({ status }).eq('id', id);
+        } catch (e) {
+          console.warn(e);
+        }
+      }
     }
   }
 

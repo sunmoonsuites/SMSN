@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { InsightArticle, InsightCategory } from '../types';
 import { logAction } from './auditService';
 import { isValidUuid, resolveSupabaseHotelId } from './hotelService';
@@ -172,6 +173,23 @@ async function syncInsightsToHotelSettingsBackup(
       insights_articles: articles,
     };
 
+    if (hasStaffToken()) {
+      const proxyRes = existing?.id
+        ? await adminDbAction({
+            table: 'hotel_settings',
+            action: 'update',
+            filters: [{ col: 'id', op: 'eq', val: existing.id }],
+            payload: { social_links: updatedSocial, updated_at: new Date().toISOString() },
+          })
+        : await adminDbAction({
+            table: 'hotel_settings',
+            action: 'insert',
+            payload: [{ hotel_id: resolvedHotelId, social_links: updatedSocial }],
+          });
+      if (proxyRes.ok) return true;
+      if (!proxyRes.fallbackAllowed) return false;
+    }
+
     if (existing?.id) {
       const { error } = await supabase
         .from('hotel_settings')
@@ -251,11 +269,23 @@ export async function getInsightArticles(
               is_featured: item.is_featured,
               published_at: item.published_at || new Date().toISOString(),
             }));
-            const { data: seeded } = await supabase.from('insights').insert(seedRows).select('*');
+            let seeded: InsightArticle[] | null = null;
+            if (hasStaffToken()) {
+              const proxyRes = await adminDbAction<InsightArticle[]>({
+                table: 'insights',
+                action: 'insert',
+                select: '*',
+                payload: seedRows,
+              });
+              if (proxyRes.ok && Array.isArray(proxyRes.data)) seeded = proxyRes.data;
+            }
+            if (!seeded) {
+              const { data: sbSeeded } = await supabase.from('insights').insert(seedRows).select('*');
+              if (sbSeeded) seeded = sbSeeded as InsightArticle[];
+            }
             if (seeded && seeded.length > 0) {
-              saveLocalInsights(seeded as InsightArticle[]);
-              const list = seeded as InsightArticle[];
-              return onlyPublished ? list.filter((a) => a.is_published) : list;
+              saveLocalInsights(seeded);
+              return onlyPublished ? seeded.filter((a) => a.is_published) : seeded;
             }
           } else if (data.length > 0) {
             saveLocalInsights(data as InsightArticle[]);
@@ -360,25 +390,60 @@ export async function saveInsightArticle(
         };
 
         if (isEditing && isValidUuid(savedItem.id)) {
-          const { data: updated, error } = await supabase
-            .from('insights')
-            .update(dbPayload)
-            .eq('id', savedItem.id)
-            .select('*')
-            .single();
-          if (!error && updated) {
-            savedItem = updated as InsightArticle;
-            syncedToSupabase = true;
+          let handled = false;
+          if (hasStaffToken()) {
+            const proxyRes = await adminDbAction<InsightArticle>({
+              table: 'insights',
+              action: 'update',
+              filters: [{ col: 'id', op: 'eq', val: savedItem.id }],
+              select: '*',
+              single: true,
+              payload: dbPayload,
+            });
+            if (proxyRes.ok && proxyRes.data) {
+              savedItem = proxyRes.data;
+              syncedToSupabase = true;
+              handled = true;
+            }
+          }
+          if (!handled) {
+            const { data: updated, error } = await supabase
+              .from('insights')
+              .update(dbPayload)
+              .eq('id', savedItem.id)
+              .select('*')
+              .single();
+            if (!error && updated) {
+              savedItem = updated as InsightArticle;
+              syncedToSupabase = true;
+            }
           }
         } else {
-          const { data: inserted, error } = await supabase
-            .from('insights')
-            .insert([dbPayload])
-            .select('*')
-            .single();
-          if (!error && inserted) {
-            savedItem = inserted as InsightArticle;
-            syncedToSupabase = true;
+          let handled = false;
+          if (hasStaffToken()) {
+            const proxyRes = await adminDbAction<InsightArticle>({
+              table: 'insights',
+              action: 'insert',
+              select: '*',
+              single: true,
+              payload: [dbPayload],
+            });
+            if (proxyRes.ok && proxyRes.data) {
+              savedItem = proxyRes.data;
+              syncedToSupabase = true;
+              handled = true;
+            }
+          }
+          if (!handled) {
+            const { data: inserted, error } = await supabase
+              .from('insights')
+              .insert([dbPayload])
+              .select('*')
+              .single();
+            if (!error && inserted) {
+              savedItem = inserted as InsightArticle;
+              syncedToSupabase = true;
+            }
           }
         }
 
@@ -429,14 +494,37 @@ export async function deleteInsightArticle(
   if (supabase) {
     try {
       const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
-      if (isValidUuid(id)) {
-        await supabase.from('insights').delete().eq('id', id);
-      } else if (resolvedHotelId && target?.slug) {
-        await supabase
-          .from('insights')
-          .delete()
-          .eq('hotel_id', resolvedHotelId)
-          .eq('slug', target.slug);
+      let handled = false;
+      if (hasStaffToken()) {
+        if (isValidUuid(id)) {
+          const proxyRes = await adminDbAction({
+            table: 'insights',
+            action: 'delete',
+            filters: [{ col: 'id', op: 'eq', val: id }],
+          });
+          if (proxyRes.ok) handled = true;
+        } else if (resolvedHotelId && target?.slug) {
+          const proxyRes = await adminDbAction({
+            table: 'insights',
+            action: 'delete',
+            filters: [
+              { col: 'hotel_id', op: 'eq', val: resolvedHotelId },
+              { col: 'slug', op: 'eq', val: target.slug },
+            ],
+          });
+          if (proxyRes.ok) handled = true;
+        }
+      }
+      if (!handled) {
+        if (isValidUuid(id)) {
+          await supabase.from('insights').delete().eq('id', id);
+        } else if (resolvedHotelId && target?.slug) {
+          await supabase
+            .from('insights')
+            .delete()
+            .eq('hotel_id', resolvedHotelId)
+            .eq('slug', target.slug);
+        }
       }
       if (resolvedHotelId) {
         await syncInsightsToHotelSettingsBackup(resolvedHotelId, filtered);

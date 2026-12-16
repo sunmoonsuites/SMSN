@@ -695,7 +695,7 @@ async function persistFullHotelConfigToSupabase(
   config: Partial<Hotel>
 ): Promise<boolean> {
   const supabase = getSupabase();
-  if (!supabase || !isValidUuid(targetHotelId)) return false;
+  if (!isValidUuid(targetHotelId)) return false;
 
   try {
     const safeHotelRowUpdates: Record<string, any> = {};
@@ -715,6 +715,77 @@ async function persistFullHotelConfigToSupabase(
     // Store complete dynamic Website CMS configuration in `public.hotels.logo_url`
     safeHotelRowUpdates.logo_url = encodeCmsPayloadForHotelsTable(config);
 
+    const cleanSocialLinks: SocialLinks = {
+      instagram: config.social_links?.instagram ?? DEFAULT_SOCIAL_LINKS.instagram,
+      facebook: config.social_links?.facebook ?? DEFAULT_SOCIAL_LINKS.facebook,
+      tripadvisor: config.social_links?.tripadvisor ?? DEFAULT_SOCIAL_LINKS.tripadvisor,
+      google_business:
+        config.social_links?.google_business ?? DEFAULT_SOCIAL_LINKS.google_business,
+    };
+
+    const settingsPayload = {
+      hotel_id: targetHotelId,
+      cancellation_policy:
+        config.cancellation_policy || DEFAULT_HOTEL_INFO.cancellation_policy || '',
+      terms_and_conditions:
+        config.terms_and_conditions || DEFAULT_HOTEL_INFO.terms_and_conditions || '',
+      privacy_policy: config.privacy_policy || DEFAULT_HOTEL_INFO.privacy_policy || '',
+      seo_title: `${config.name || 'Sun Moon Suites'} | Hotel in ${config.city || 'Sector 117 Noida'}`,
+      meta_description:
+        config.description ||
+        config.hero_config?.description ||
+        DEFAULT_SETTINGS.meta_description ||
+        '',
+      faq_items:
+        config.faq_items && config.faq_items.length > 0 ? config.faq_items : DEFAULT_FAQ_ITEMS,
+      social_links: {
+        ...cleanSocialLinks,
+        cms_initialized: true,
+        plus_code: config.plus_code || 'H9FW+8F',
+        hero_config: config.hero_config || DEFAULT_HERO_CONFIG,
+        amenities_list: config.amenities_list || DEFAULT_AMENITIES_LIST,
+        landmarks_list: config.landmarks_list || DEFAULT_LANDMARKS_LIST,
+        banquet_config: config.banquet_config || DEFAULT_BANQUET_CONFIG,
+        insights_config: config.insights_config || DEFAULT_INSIGHTS_CONFIG,
+        inaugural_offer: config.inaugural_offer || DEFAULT_INAUGURAL_OFFER_CONFIG,
+        email_verification_config:
+          normalizeEmailVerificationConfig(config.email_verification_config),
+        booking_engine_config:
+          normalizeBookingEngineConfig(config.booking_engine_config, config.booking_rules),
+      },
+    };
+
+    // 1. Prefer authenticated server-side config endpoint when staff session is active
+    const staffHeaders = getStaffAuthHeaders();
+    if (staffHeaders.Authorization) {
+      try {
+        const srvResp = await fetch('/api/admin/hotel-config', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...staffHeaders,
+          },
+          body: JSON.stringify({
+            hotelId: targetHotelId,
+            hotelUpdates: safeHotelRowUpdates,
+            settingsPayload,
+          }),
+        });
+        if (srvResp.ok) {
+          return true;
+        }
+        const srvJson = await srvResp.json().catch(() => null);
+        // Only fall through to direct client write if server lacks service key (503)
+        if (srvResp.status !== 503 && !srvJson?.fallbackClientAllowed) {
+          console.warn('Server hotel-config persistence rejected:', srvJson?.error || srvResp.status);
+        }
+      } catch {
+        // Network error reaching local API; fall back below if Supabase client is available
+      }
+    }
+
+    if (!supabase) return false;
+
     const { error: hotelUpdateErr } = await supabase
       .from('hotels')
       .update(safeHotelRowUpdates)
@@ -724,65 +795,8 @@ async function persistFullHotelConfigToSupabase(
       console.warn('Supabase hotels table update error:', hotelUpdateErr);
     }
 
-    // Also attempt to sync to `public.hotel_settings` if RLS allows
     try {
-      const cleanSocialLinks: SocialLinks = {
-        instagram: config.social_links?.instagram ?? DEFAULT_SOCIAL_LINKS.instagram,
-        facebook: config.social_links?.facebook ?? DEFAULT_SOCIAL_LINKS.facebook,
-        tripadvisor: config.social_links?.tripadvisor ?? DEFAULT_SOCIAL_LINKS.tripadvisor,
-        google_business:
-          config.social_links?.google_business ?? DEFAULT_SOCIAL_LINKS.google_business,
-      };
-
-      const settingsPayload = {
-        hotel_id: targetHotelId,
-        cancellation_policy:
-          config.cancellation_policy || DEFAULT_HOTEL_INFO.cancellation_policy || '',
-        terms_and_conditions:
-          config.terms_and_conditions || DEFAULT_HOTEL_INFO.terms_and_conditions || '',
-        privacy_policy: config.privacy_policy || DEFAULT_HOTEL_INFO.privacy_policy || '',
-        seo_title: `${config.name || 'Sun Moon Suites'} | Hotel in ${config.city || 'Sector 117 Noida'}`,
-        meta_description:
-          config.description ||
-          config.hero_config?.description ||
-          DEFAULT_SETTINGS.meta_description ||
-          '',
-        faq_items:
-          config.faq_items && config.faq_items.length > 0 ? config.faq_items : DEFAULT_FAQ_ITEMS,
-        social_links: {
-          ...cleanSocialLinks,
-          cms_initialized: true,
-          plus_code: config.plus_code || 'H9FW+8F',
-          hero_config: config.hero_config || DEFAULT_HERO_CONFIG,
-          amenities_list: config.amenities_list || DEFAULT_AMENITIES_LIST,
-          landmarks_list: config.landmarks_list || DEFAULT_LANDMARKS_LIST,
-          banquet_config: config.banquet_config || DEFAULT_BANQUET_CONFIG,
-          insights_config: config.insights_config || DEFAULT_INSIGHTS_CONFIG,
-          inaugural_offer: config.inaugural_offer || DEFAULT_INAUGURAL_OFFER_CONFIG,
-          email_verification_config:
-            normalizeEmailVerificationConfig(config.email_verification_config),
-          booking_engine_config:
-            normalizeBookingEngineConfig(config.booking_engine_config, config.booking_rules),
-        },
-      };
-
       await supabase.from('hotel_settings').upsert(settingsPayload, { onConflict: 'hotel_id' });
-
-      if (hotelUpdateErr) {
-        const srvResp = await fetch('/api/admin/hotel-config', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...getStaffAuthHeaders(),
-          },
-          body: JSON.stringify({
-            hotelId: targetHotelId,
-            hotelUpdates: safeHotelRowUpdates,
-            settingsPayload,
-          }),
-        }).catch(() => null);
-        return Boolean(srvResp?.ok);
-      }
     } catch {
       // Ignore if hotel_settings RLS restricts anon update
     }

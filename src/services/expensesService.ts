@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { Expense, ExpenseCategory } from '../types';
 import { logAction } from './auditService';
 
@@ -49,8 +50,24 @@ function saveLocalExpenses(list: Expense[]) {
 
 export async function getExpenseCategories(hotelId: string): Promise<ExpenseCategory[]> {
   const localCats = getLocalCategories();
+  if (!UUID_REGEX.test(hotelId)) return localCats;
+
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction<ExpenseCategory[]>({
+      table: 'expense_categories',
+      action: 'select',
+      select: '*',
+      filters: [{ col: 'hotel_id', op: 'eq', val: hotelId }],
+      order: { col: 'name', ascending: true },
+    });
+    if (proxyRes.ok && Array.isArray(proxyRes.data)) {
+      return proxyRes.data.length > 0 ? proxyRes.data : localCats;
+    }
+    if (!proxyRes.fallbackAllowed) return localCats;
+  }
+
   const supabase = getSupabase();
-  if (!supabase || !UUID_REGEX.test(hotelId)) return localCats;
+  if (!supabase) return localCats;
 
   try {
     const { data, error } = await supabase
@@ -85,20 +102,35 @@ export async function createExpenseCategory(
     // Ignore
   }
 
-  const supabase = getSupabase();
-  if (supabase && UUID_REGEX.test(hotelId)) {
-    try {
-      const { data, error } = await supabase
-        .from('expense_categories')
-        .insert([{ hotel_id: hotelId, name: name.trim() }])
-        .select()
-        .single();
-
-      if (!error && data) {
-        return { success: true, data: data as ExpenseCategory };
+  if (UUID_REGEX.test(hotelId)) {
+    if (hasStaffToken()) {
+      const proxyRes = await adminDbAction<ExpenseCategory>({
+        table: 'expense_categories',
+        action: 'insert',
+        select: '*',
+        single: true,
+        payload: [{ hotel_id: hotelId, name: name.trim() }],
+      });
+      if (proxyRes.ok && proxyRes.data) {
+        return { success: true, data: proxyRes.data };
       }
-    } catch {
-      // Handled locally
+    }
+
+    const supabase = getSupabase();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('expense_categories')
+          .insert([{ hotel_id: hotelId, name: name.trim() }])
+          .select()
+          .single();
+
+        if (!error && data) {
+          return { success: true, data: data as ExpenseCategory };
+        }
+      } catch {
+        // Handled locally
+      }
     }
   }
 
@@ -107,8 +139,24 @@ export async function createExpenseCategory(
 
 export async function getExpenses(hotelId: string): Promise<Expense[]> {
   const localList = getLocalExpenses();
+  if (!UUID_REGEX.test(hotelId)) return localList;
+
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction<Expense[]>({
+      table: 'expenses',
+      action: 'select',
+      select: '*, category:expense_categories(*)',
+      filters: [{ col: 'hotel_id', op: 'eq', val: hotelId }],
+      order: { col: 'date', ascending: false },
+    });
+    if (proxyRes.ok && Array.isArray(proxyRes.data)) {
+      return proxyRes.data.length > 0 ? proxyRes.data : localList;
+    }
+    if (!proxyRes.fallbackAllowed) return localList;
+  }
+
   const supabase = getSupabase();
-  if (!supabase || !UUID_REGEX.test(hotelId)) return localList;
+  if (!supabase) return localList;
 
   try {
     const { data, error } = await supabase
@@ -142,26 +190,47 @@ export async function createExpense(
   const current = getLocalExpenses();
   saveLocalExpenses([newExpense, ...current]);
 
-  const supabase = getSupabase();
-  if (supabase && UUID_REGEX.test(expenseData.hotel_id)) {
-    try {
-      const { data, error } = await supabase
-        .from('expenses')
-        .insert([expenseData])
-        .select()
-        .single();
-
-      if (!error && data) {
+  if (UUID_REGEX.test(expenseData.hotel_id)) {
+    if (hasStaffToken()) {
+      const proxyRes = await adminDbAction<Expense>({
+        table: 'expenses',
+        action: 'insert',
+        select: '*',
+        single: true,
+        payload: [expenseData],
+      });
+      if (proxyRes.ok && proxyRes.data) {
         await logAction(
           expenseData.hotel_id,
           `Added Expense: ₹${expenseData.amount} (${expenseData.description})`,
           'Expense',
-          data.id
+          proxyRes.data.id
         );
-        return { success: true, data: data as Expense };
+        return { success: true, data: proxyRes.data };
       }
-    } catch {
-      // Handled locally
+    }
+
+    const supabase = getSupabase();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('expenses')
+          .insert([expenseData])
+          .select()
+          .single();
+
+        if (!error && data) {
+          await logAction(
+            expenseData.hotel_id,
+            `Added Expense: ₹${expenseData.amount} (${expenseData.description})`,
+            'Expense',
+            data.id
+          );
+          return { success: true, data: data as Expense };
+        }
+      } catch {
+        // Handled locally
+      }
     }
   }
 
@@ -175,13 +244,32 @@ export async function deleteExpense(
   const current = getLocalExpenses();
   saveLocalExpenses(current.filter((e) => e.id !== id));
 
-  const supabase = getSupabase();
-  if (supabase && UUID_REGEX.test(id)) {
-    try {
-      await supabase.from('expenses').delete().eq('id', id);
-      await logAction(hotelId, `Deleted Expense`, 'Expense', id);
-    } catch {
-      // Handled locally
+  if (UUID_REGEX.test(id)) {
+    let handled = false;
+    if (hasStaffToken()) {
+      const proxyRes = await adminDbAction({
+        table: 'expenses',
+        action: 'delete',
+        filters: [{ col: 'id', op: 'eq', val: id }],
+      });
+      if (proxyRes.ok) {
+        handled = true;
+        await logAction(hotelId, `Deleted Expense`, 'Expense', id);
+      } else if (!proxyRes.fallbackAllowed) {
+        return { success: false, error: proxyRes.error };
+      }
+    }
+
+    if (!handled) {
+      const supabase = getSupabase();
+      if (supabase) {
+        try {
+          await supabase.from('expenses').delete().eq('id', id);
+          await logAction(hotelId, `Deleted Expense`, 'Expense', id);
+        } catch {
+          // Handled locally
+        }
+      }
     }
   }
 

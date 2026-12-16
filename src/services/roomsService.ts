@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { Room, RoomCategory, RoomStatus } from '../types';
 import { logAction } from './auditService';
 import { emitPMSNotification } from './notificationService';
@@ -222,14 +223,30 @@ export async function getRoomCategories(
               is_active: c.is_active !== false,
             }));
 
-            const { data: seeded } = await supabase
-              .from('room_categories')
-              .upsert(seedRows, { onConflict: 'hotel_id,slug' })
-              .select('*')
-              .order('base_price', { ascending: true });
+            let seeded: RoomCategory[] | null = null;
+            if (hasStaffToken()) {
+              const proxySeed = await adminDbAction<RoomCategory[]>({
+                table: 'room_categories',
+                action: 'upsert',
+                onConflict: 'hotel_id,slug',
+                select: '*',
+                payload: seedRows,
+              });
+              if (proxySeed.ok && Array.isArray(proxySeed.data)) {
+                seeded = proxySeed.data;
+              }
+            }
+            if (!seeded) {
+              const { data: sbSeeded } = await supabase
+                .from('room_categories')
+                .upsert(seedRows, { onConflict: 'hotel_id,slug' })
+                .select('*')
+                .order('base_price', { ascending: true });
+              if (sbSeeded) seeded = sbSeeded as RoomCategory[];
+            }
 
             if (seeded && seeded.length > 0) {
-              const cleaned = (seeded as RoomCategory[]).map((c) => ({
+              const cleaned = seeded.map((c) => ({
                 ...c,
                 images: (c.images || []).map(resolveZeroEgressImageUrl),
               }));
@@ -278,16 +295,33 @@ export async function createRoomCategory(
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, '-')
             .replace(/(^-|-$)/g, '');
-        const { data: inserted } = await supabase
-          .from('room_categories')
-          .upsert([{ ...categoryData, hotel_id: resolvedHotelId, slug }], {
+        const rowPayload = [{ ...categoryData, hotel_id: resolvedHotelId, slug }];
+        let inserted: RoomCategory | null = null;
+
+        if (hasStaffToken()) {
+          const proxyRes = await adminDbAction<RoomCategory>({
+            table: 'room_categories',
+            action: 'upsert',
             onConflict: 'hotel_id,slug',
-          })
-          .select('*')
-          .single();
+            select: '*',
+            single: true,
+            payload: rowPayload,
+          });
+          if (proxyRes.ok && proxyRes.data) inserted = proxyRes.data;
+        }
+        if (!inserted) {
+          const { data: sbInserted } = await supabase
+            .from('room_categories')
+            .upsert(rowPayload, {
+              onConflict: 'hotel_id,slug',
+            })
+            .select('*')
+            .single();
+          if (sbInserted) inserted = sbInserted as RoomCategory;
+        }
 
         if (inserted) {
-          newCat = inserted as RoomCategory;
+          newCat = inserted;
         }
       }
     } catch (e) {
@@ -328,14 +362,39 @@ export async function updateRoomCategory(
   if (supabase) {
     try {
       const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
-      if (isValidUuid(id)) {
-        await supabase.from('room_categories').update(updates).eq('id', id);
-      } else if (resolvedHotelId && targetCat?.slug) {
-        await supabase
-          .from('room_categories')
-          .update(updates)
-          .eq('hotel_id', resolvedHotelId)
-          .eq('slug', targetCat.slug);
+      let handled = false;
+      if (hasStaffToken()) {
+        if (isValidUuid(id)) {
+          const proxyRes = await adminDbAction({
+            table: 'room_categories',
+            action: 'update',
+            filters: [{ col: 'id', op: 'eq', val: id }],
+            payload: updates,
+          });
+          if (proxyRes.ok) handled = true;
+        } else if (resolvedHotelId && targetCat?.slug) {
+          const proxyRes = await adminDbAction({
+            table: 'room_categories',
+            action: 'update',
+            filters: [
+              { col: 'hotel_id', op: 'eq', val: resolvedHotelId },
+              { col: 'slug', op: 'eq', val: targetCat.slug },
+            ],
+            payload: updates,
+          });
+          if (proxyRes.ok) handled = true;
+        }
+      }
+      if (!handled) {
+        if (isValidUuid(id)) {
+          await supabase.from('room_categories').update(updates).eq('id', id);
+        } else if (resolvedHotelId && targetCat?.slug) {
+          await supabase
+            .from('room_categories')
+            .update(updates)
+            .eq('hotel_id', resolvedHotelId)
+            .eq('slug', targetCat.slug);
+        }
       }
     } catch (e) {
       console.warn('Supabase category update skipped; updated locally:', e);
@@ -365,14 +424,37 @@ export async function deleteRoomCategory(
   if (supabase) {
     try {
       const resolvedHotelId = await resolveSupabaseHotelId(hotelId);
-      if (isValidUuid(id)) {
-        await supabase.from('room_categories').delete().eq('id', id);
-      } else if (resolvedHotelId && targetCat?.slug) {
-        await supabase
-          .from('room_categories')
-          .delete()
-          .eq('hotel_id', resolvedHotelId)
-          .eq('slug', targetCat.slug);
+      let handled = false;
+      if (hasStaffToken()) {
+        if (isValidUuid(id)) {
+          const proxyRes = await adminDbAction({
+            table: 'room_categories',
+            action: 'delete',
+            filters: [{ col: 'id', op: 'eq', val: id }],
+          });
+          if (proxyRes.ok) handled = true;
+        } else if (resolvedHotelId && targetCat?.slug) {
+          const proxyRes = await adminDbAction({
+            table: 'room_categories',
+            action: 'delete',
+            filters: [
+              { col: 'hotel_id', op: 'eq', val: resolvedHotelId },
+              { col: 'slug', op: 'eq', val: targetCat.slug },
+            ],
+          });
+          if (proxyRes.ok) handled = true;
+        }
+      }
+      if (!handled) {
+        if (isValidUuid(id)) {
+          await supabase.from('room_categories').delete().eq('id', id);
+        } else if (resolvedHotelId && targetCat?.slug) {
+          await supabase
+            .from('room_categories')
+            .delete()
+            .eq('hotel_id', resolvedHotelId)
+            .eq('slug', targetCat.slug);
+        }
       }
     } catch (e) {
       console.warn('Supabase category delete skipped; deleted locally:', e);
@@ -438,14 +520,30 @@ export async function getRooms(hotelId: string): Promise<Room[]> {
             }
           }
 
-          const { data: seededRooms } = await supabase
-            .from('rooms')
-            .upsert(seedRooms, { onConflict: 'hotel_id,room_number' })
-            .select('*, category:room_categories(*)');
+          let seededRooms: Room[] | null = null;
+          if (hasStaffToken()) {
+            const proxyRooms = await adminDbAction<Room[]>({
+              table: 'rooms',
+              action: 'upsert',
+              onConflict: 'hotel_id,room_number',
+              select: '*, category:room_categories(*)',
+              payload: seedRooms,
+            });
+            if (proxyRooms.ok && Array.isArray(proxyRooms.data)) {
+              seededRooms = proxyRooms.data;
+            }
+          }
+          if (!seededRooms) {
+            const { data: sbRooms } = await supabase
+              .from('rooms')
+              .upsert(seedRooms, { onConflict: 'hotel_id,room_number' })
+              .select('*, category:room_categories(*)');
+            if (sbRooms) seededRooms = sbRooms as Room[];
+          }
 
           if (seededRooms && seededRooms.length > 0) {
-            saveStoredRooms(seededRooms as Room[]);
-            return seededRooms as Room[];
+            saveStoredRooms(seededRooms);
+            return seededRooms;
           }
         }
       }
@@ -508,23 +606,36 @@ export async function createRoom(
     try {
       const resolvedHotelId = await resolveSupabaseHotelId(roomData.hotel_id);
       if (resolvedHotelId) {
-        const { data: inserted } = await supabase
-          .from('rooms')
-          .upsert(
-            [
-              {
-                ...roomData,
-                hotel_id: resolvedHotelId,
-                category_id: isValidUuid(roomData.category_id) ? roomData.category_id : null,
-              },
-            ],
-            { onConflict: 'hotel_id,room_number' }
-          )
-          .select('*, category:room_categories(*)')
-          .single();
+        const roomPayload = [
+          {
+            ...roomData,
+            hotel_id: resolvedHotelId,
+            category_id: isValidUuid(roomData.category_id) ? roomData.category_id : null,
+          },
+        ];
+        let inserted: Room | null = null;
+        if (hasStaffToken()) {
+          const proxyRes = await adminDbAction<Room>({
+            table: 'rooms',
+            action: 'upsert',
+            onConflict: 'hotel_id,room_number',
+            select: '*, category:room_categories(*)',
+            single: true,
+            payload: roomPayload,
+          });
+          if (proxyRes.ok && proxyRes.data) inserted = proxyRes.data;
+        }
+        if (!inserted) {
+          const { data: sbInserted } = await supabase
+            .from('rooms')
+            .upsert(roomPayload, { onConflict: 'hotel_id,room_number' })
+            .select('*, category:room_categories(*)')
+            .single();
+          if (sbInserted) inserted = sbInserted as Room;
+        }
 
         if (inserted) {
-          newRoom = inserted as Room;
+          newRoom = inserted;
         }
       }
     } catch (e) {
@@ -574,14 +685,40 @@ export async function updateRoom(
         delete dbUpdates.category_id;
       }
 
-      if (isValidUuid(id)) {
-        await supabase.from('rooms').update(dbUpdates).eq('id', id);
-      } else if (resolvedHotelId && targetRoom?.room_number) {
-        await supabase
-          .from('rooms')
-          .update(dbUpdates)
-          .eq('hotel_id', resolvedHotelId)
-          .eq('room_number', targetRoom.room_number);
+      let handled = false;
+      if (hasStaffToken()) {
+        if (isValidUuid(id)) {
+          const proxyRes = await adminDbAction({
+            table: 'rooms',
+            action: 'update',
+            filters: [{ col: 'id', op: 'eq', val: id }],
+            payload: dbUpdates,
+          });
+          if (proxyRes.ok) handled = true;
+        } else if (resolvedHotelId && targetRoom?.room_number) {
+          const proxyRes = await adminDbAction({
+            table: 'rooms',
+            action: 'update',
+            filters: [
+              { col: 'hotel_id', op: 'eq', val: resolvedHotelId },
+              { col: 'room_number', op: 'eq', val: targetRoom.room_number },
+            ],
+            payload: dbUpdates,
+          });
+          if (proxyRes.ok) handled = true;
+        }
+      }
+
+      if (!handled) {
+        if (isValidUuid(id)) {
+          await supabase.from('rooms').update(dbUpdates).eq('id', id);
+        } else if (resolvedHotelId && targetRoom?.room_number) {
+          await supabase
+            .from('rooms')
+            .update(dbUpdates)
+            .eq('hotel_id', resolvedHotelId)
+            .eq('room_number', targetRoom.room_number);
+        }
       }
     } catch (e) {
       console.warn('Supabase room update skipped; updated locally:', e);
@@ -656,14 +793,40 @@ export async function updateRoomStatus(
       const updates: Partial<Room> = { status };
       if (notes !== undefined) updates.notes = notes;
 
-      if (isValidUuid(id)) {
-        await supabase.from('rooms').update(updates).eq('id', id);
-      } else if (resolvedHotelId && resolvedRoomNumber) {
-        await supabase
-          .from('rooms')
-          .update(updates)
-          .eq('hotel_id', resolvedHotelId)
-          .eq('room_number', resolvedRoomNumber);
+      let handled = false;
+      if (hasStaffToken()) {
+        if (isValidUuid(id)) {
+          const proxyRes = await adminDbAction({
+            table: 'rooms',
+            action: 'update',
+            filters: [{ col: 'id', op: 'eq', val: id }],
+            payload: updates,
+          });
+          if (proxyRes.ok) handled = true;
+        } else if (resolvedHotelId && resolvedRoomNumber) {
+          const proxyRes = await adminDbAction({
+            table: 'rooms',
+            action: 'update',
+            filters: [
+              { col: 'hotel_id', op: 'eq', val: resolvedHotelId },
+              { col: 'room_number', op: 'eq', val: resolvedRoomNumber },
+            ],
+            payload: updates,
+          });
+          if (proxyRes.ok) handled = true;
+        }
+      }
+
+      if (!handled) {
+        if (isValidUuid(id)) {
+          await supabase.from('rooms').update(updates).eq('id', id);
+        } else if (resolvedHotelId && resolvedRoomNumber) {
+          await supabase
+            .from('rooms')
+            .update(updates)
+            .eq('hotel_id', resolvedHotelId)
+            .eq('room_number', resolvedRoomNumber);
+        }
       }
     } catch (e) {
       console.warn('Supabase room status update skipped; updated locally:', e);

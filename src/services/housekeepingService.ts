@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { Room, HousekeepingTask } from '../types';
 import { updateRoomStatus, getRooms } from './roomsService';
 import { logAction } from './auditService';
@@ -103,8 +104,26 @@ export async function markRoomMaintenance(
 
 export async function getHousekeepingTasks(hotelId: string): Promise<HousekeepingTask[]> {
   const localList = getLocalTasks();
+  if (!UUID_REGEX.test(hotelId)) {
+    return localList;
+  }
+
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction<HousekeepingTask[]>({
+      table: 'housekeeping_tasks',
+      action: 'select',
+      select: '*, room:rooms(*)',
+      filters: [{ col: 'hotel_id', op: 'eq', val: hotelId }],
+      order: { col: 'created_at', ascending: false },
+    });
+    if (proxyRes.ok && Array.isArray(proxyRes.data)) {
+      return proxyRes.data.length > 0 ? proxyRes.data : localList;
+    }
+    if (!proxyRes.fallbackAllowed) return localList;
+  }
+
   const supabase = getSupabase();
-  if (!supabase || !UUID_REGEX.test(hotelId)) {
+  if (!supabase) {
     return localList;
   }
 
@@ -171,31 +190,49 @@ export async function createHousekeepingTask(params: {
     });
   }
 
-  const supabase = getSupabase();
-  if (supabase && UUID_REGEX.test(params.hotel_id) && UUID_REGEX.test(params.room_id)) {
-    try {
-      const { data, error } = await supabase
-        .from('housekeeping_tasks')
-        .insert([
-          {
-            hotel_id: params.hotel_id,
-            room_id: params.room_id,
-            assigned_to: params.assigned_to || 'Housekeeping Staff',
-            task_type: params.task_type,
-            status: params.status || 'Pending',
-            priority: params.priority,
-            notes: params.notes || null,
-          },
-        ])
-        .select('*, room:rooms(*)')
-        .single();
+  if (UUID_REGEX.test(params.hotel_id) && UUID_REGEX.test(params.room_id)) {
+    const taskRow = [
+      {
+        hotel_id: params.hotel_id,
+        room_id: params.room_id,
+        assigned_to: params.assigned_to || 'Housekeeping Staff',
+        task_type: params.task_type,
+        status: params.status || 'Pending',
+        priority: params.priority,
+        notes: params.notes || null,
+      },
+    ];
 
-      if (!error && data) {
-        await logAction(params.hotel_id, `Created Housekeeping Task (${params.task_type})`, 'Housekeeping', data.id);
-        return { success: true, data: data as HousekeepingTask };
+    if (hasStaffToken()) {
+      const proxyRes = await adminDbAction<HousekeepingTask>({
+        table: 'housekeeping_tasks',
+        action: 'insert',
+        select: '*, room:rooms(*)',
+        single: true,
+        payload: taskRow,
+      });
+      if (proxyRes.ok && proxyRes.data) {
+        await logAction(params.hotel_id, `Created Housekeeping Task (${params.task_type})`, 'Housekeeping', proxyRes.data.id);
+        return { success: true, data: proxyRes.data };
       }
-    } catch {
-      // Handled locally
+    }
+
+    const supabase = getSupabase();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('housekeeping_tasks')
+          .insert(taskRow)
+          .select('*, room:rooms(*)')
+          .single();
+
+        if (!error && data) {
+          await logAction(params.hotel_id, `Created Housekeeping Task (${params.task_type})`, 'Housekeeping', data.id);
+          return { success: true, data: data as HousekeepingTask };
+        }
+      } catch {
+        // Handled locally
+      }
     }
   }
 
@@ -223,18 +260,36 @@ export async function updateHousekeepingTask(
     await markRoomClean(roomId, hotelId);
   }
 
-  const supabase = getSupabase();
-  if (supabase && UUID_REGEX.test(taskId)) {
-    try {
-      await supabase
-        .from('housekeeping_tasks')
-        .update({
+  if (UUID_REGEX.test(taskId)) {
+    let handled = false;
+    if (hasStaffToken()) {
+      const proxyRes = await adminDbAction({
+        table: 'housekeeping_tasks',
+        action: 'update',
+        filters: [{ col: 'id', op: 'eq', val: taskId }],
+        payload: {
           status,
           updated_at: new Date().toISOString(),
-        })
-        .eq('id', taskId);
-    } catch {
-      // Handled locally
+        },
+      });
+      if (proxyRes.ok) handled = true;
+    }
+
+    if (!handled) {
+      const supabase = getSupabase();
+      if (supabase) {
+        try {
+          await supabase
+            .from('housekeeping_tasks')
+            .update({
+              status,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', taskId);
+        } catch {
+          // Handled locally
+        }
+      }
     }
   }
 

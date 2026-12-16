@@ -1,4 +1,6 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
+import { getStaffAuthHeaders } from '../lib/authSession';
 import { Booking, BookingStatus, Room, RoomCategory } from '../types';
 import { logAction } from './auditService';
 import { findOrCreateGuest } from './guestsService';
@@ -642,6 +644,39 @@ async function syncBookingToYanoljaApi(
 export async function createBooking(
   params: CreateBookingParams
 ): Promise<{ success: boolean; booking?: Booking; error?: string }> {
+  // 1. Prefer server-verified booking endpoint (/api/bookings/create)
+  try {
+    const srvResp = await fetch('/api/bookings/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify(params),
+    });
+    const ct = srvResp.headers.get('content-type') || '';
+    const srvJson = ct.includes('application/json')
+      ? await srvResp.json().catch(() => null)
+      : null;
+
+    if (srvResp.ok && srvJson?.success && srvJson.booking) {
+      const created = srvJson.booking as Booking;
+      await syncBookingToYanoljaApi(
+        params,
+        created.booking_reference,
+        Number(created.total_amount || 0)
+      );
+      return { success: true, booking: created };
+    }
+
+    // Do NOT fall back to direct client DB insert if server explicitly rejected request (e.g. invalid payment proof)
+    if (srvResp.status !== 503 && !srvJson?.fallbackClientAllowed && srvJson?.error) {
+      return { success: false, error: srvJson.error };
+    }
+  } catch {
+    // Server offline/unreachable — fall back cleanly below
+  }
+
   const supabase = getSupabase();
   if (!supabase) return { success: false, error: 'Database configuration required' };
 
@@ -855,8 +890,27 @@ export async function getBookings(
 
   const supabase = getSupabase();
   let rawList: Booking[] = [];
+  let loadedFromProxy = false;
 
-  if (supabase) {
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction<Booking[]>({
+      table: 'bookings',
+      action: 'select',
+      select: '*, booking_rooms(*, room:rooms(*), category:room_categories(*)), guest:guests(*)',
+      filters: [{ col: 'hotel_id', op: 'eq', val: hotelId }],
+      order: { col: 'created_at', ascending: false },
+    });
+    if (proxyRes.ok && Array.isArray(proxyRes.data)) {
+      loadedFromProxy = true;
+      if (proxyRes.data.length > 0) {
+        const dbBookings = proxyRes.data;
+        const dbRefs = new Set(dbBookings.map((b) => b.booking_reference));
+        rawList = [...localList.filter((l) => !dbRefs.has(l.booking_reference)), ...dbBookings];
+      }
+    }
+  }
+
+  if (!loadedFromProxy && supabase) {
     try {
       const { data, error } = await supabase
         .from('bookings')
@@ -970,46 +1024,95 @@ export async function checkInBooking(
       );
     }
 
-    // 4. Sync with Supabase if connected (without .single() coercion failures)
+    // 4. Sync with backend proxy / Supabase if connected
     const supabase = getSupabase();
-    if (supabase && !bookingId.startsWith('local-') && !bookingId.startsWith('book-sample-')) {
-      try {
-        await supabase
-          .from('bookings')
-          .update({
-            status: 'Checked-In',
-            checked_in_at: checkedInAt,
-          })
-          .eq('id', bookingId);
-
-        if (assignedRoomId) {
-          const existingBrId = existingBooking?.booking_rooms?.[0]?.id;
-          if (existingBrId && !existingBrId.startsWith('local-') && !existingBrId.startsWith('br-')) {
-            await supabase
-              .from('booking_rooms')
-              .update({ room_id: assignedRoomId })
-              .eq('id', existingBrId);
-          } else {
-            await supabase
-              .from('booking_rooms')
-              .update({ room_id: assignedRoomId })
-              .eq('booking_id', bookingId);
+    if (!bookingId.startsWith('local-') && !bookingId.startsWith('book-sample-')) {
+      let syncedViaProxy = false;
+      if (hasStaffToken()) {
+        const bRes = await adminDbAction({
+          table: 'bookings',
+          action: 'update',
+          filters: [{ col: 'id', op: 'eq', val: bookingId }],
+          payload: { status: 'Checked-In', checked_in_at: checkedInAt },
+        });
+        if (bRes.ok) {
+          syncedViaProxy = true;
+          if (assignedRoomId) {
+            const existingBrId = existingBooking?.booking_rooms?.[0]?.id;
+            if (existingBrId && !existingBrId.startsWith('local-') && !existingBrId.startsWith('br-')) {
+              await adminDbAction({
+                table: 'booking_rooms',
+                action: 'update',
+                filters: [{ col: 'id', op: 'eq', val: existingBrId }],
+                payload: { room_id: assignedRoomId },
+              });
+            } else {
+              await adminDbAction({
+                table: 'booking_rooms',
+                action: 'update',
+                filters: [{ col: 'booking_id', op: 'eq', val: bookingId }],
+                payload: { room_id: assignedRoomId },
+              });
+            }
+          }
+          if (
+            existingBooking?.guest_id &&
+            !existingBooking.guest_id.startsWith('local-') &&
+            !existingBooking.guest_id.startsWith('guest-') &&
+            (idType || idNumber)
+          ) {
+            const updates: any = {};
+            if (idType) updates.id_type = idType;
+            if (idNumber) updates.id_number = idNumber;
+            await adminDbAction({
+              table: 'guests',
+              action: 'update',
+              filters: [{ col: 'id', op: 'eq', val: existingBooking.guest_id }],
+              payload: updates,
+            });
           }
         }
+      }
 
-        if (
-          existingBooking?.guest_id &&
-          !existingBooking.guest_id.startsWith('local-') &&
-          !existingBooking.guest_id.startsWith('guest-') &&
-          (idType || idNumber)
-        ) {
-          const updates: any = {};
-          if (idType) updates.id_type = idType;
-          if (idNumber) updates.id_number = idNumber;
-          await supabase.from('guests').update(updates).eq('id', existingBooking.guest_id);
+      if (!syncedViaProxy && supabase) {
+        try {
+          await supabase
+            .from('bookings')
+            .update({
+              status: 'Checked-In',
+              checked_in_at: checkedInAt,
+            })
+            .eq('id', bookingId);
+
+          if (assignedRoomId) {
+            const existingBrId = existingBooking?.booking_rooms?.[0]?.id;
+            if (existingBrId && !existingBrId.startsWith('local-') && !existingBrId.startsWith('br-')) {
+              await supabase
+                .from('booking_rooms')
+                .update({ room_id: assignedRoomId })
+                .eq('id', existingBrId);
+            } else {
+              await supabase
+                .from('booking_rooms')
+                .update({ room_id: assignedRoomId })
+                .eq('booking_id', bookingId);
+            }
+          }
+
+          if (
+            existingBooking?.guest_id &&
+            !existingBooking.guest_id.startsWith('local-') &&
+            !existingBooking.guest_id.startsWith('guest-') &&
+            (idType || idNumber)
+          ) {
+            const updates: any = {};
+            if (idType) updates.id_type = idType;
+            if (idNumber) updates.id_number = idNumber;
+            await supabase.from('guests').update(updates).eq('id', existingBooking.guest_id);
+          }
+        } catch (dbErr) {
+          console.warn('Supabase check-in sync skipped; persisted locally:', dbErr);
         }
-      } catch (dbErr) {
-        console.warn('Supabase check-in sync skipped; persisted locally:', dbErr);
       }
     }
 
@@ -1077,41 +1180,80 @@ export async function checkOutBooking(
       );
     }
 
-    // 3. Sync with Supabase if connected (without .single() coercion errors)
+    // 3. Sync with backend proxy / Supabase if connected
     const supabase = getSupabase();
-    if (supabase && !bookingId.startsWith('local-') && !bookingId.startsWith('book-sample-')) {
-      try {
-        await supabase
-          .from('bookings')
-          .update({
-            status: 'Checked-Out',
-            checked_out_at: checkedOutAt,
-          })
-          .eq('id', bookingId);
-
-        if (
-          existingBooking?.guest_id &&
-          !existingBooking.guest_id.startsWith('local-') &&
-          !existingBooking.guest_id.startsWith('guest-')
-        ) {
-          const { data: guest } = await supabase
-            .from('guests')
-            .select('total_stays, total_spent')
-            .eq('id', existingBooking.guest_id)
-            .maybeSingle();
-
-          if (guest) {
-            await supabase
-              .from('guests')
-              .update({
-                total_stays: (guest.total_stays || 0) + 1,
-                total_spent: (guest.total_spent || 0) + Number(existingBooking.total_amount || 0),
-              })
-              .eq('id', existingBooking.guest_id);
+    if (!bookingId.startsWith('local-') && !bookingId.startsWith('book-sample-')) {
+      let syncedViaProxy = false;
+      if (hasStaffToken()) {
+        const bRes = await adminDbAction({
+          table: 'bookings',
+          action: 'update',
+          filters: [{ col: 'id', op: 'eq', val: bookingId }],
+          payload: { status: 'Checked-Out', checked_out_at: checkedOutAt },
+        });
+        if (bRes.ok) {
+          syncedViaProxy = true;
+          if (
+            existingBooking?.guest_id &&
+            !existingBooking.guest_id.startsWith('local-') &&
+            !existingBooking.guest_id.startsWith('guest-')
+          ) {
+            const gRes = await adminDbAction<{ total_stays?: number; total_spent?: number } | null>({
+              table: 'guests',
+              action: 'select',
+              select: 'total_stays,total_spent',
+              filters: [{ col: 'id', op: 'eq', val: existingBooking.guest_id }],
+              maybeSingle: true,
+            });
+            if (gRes.ok && gRes.data) {
+              await adminDbAction({
+                table: 'guests',
+                action: 'update',
+                filters: [{ col: 'id', op: 'eq', val: existingBooking.guest_id }],
+                payload: {
+                  total_stays: (gRes.data.total_stays || 0) + 1,
+                  total_spent: (gRes.data.total_spent || 0) + Number(existingBooking.total_amount || 0),
+                },
+              });
+            }
           }
         }
-      } catch (dbErr) {
-        console.warn('Supabase check-out sync skipped; persisted locally:', dbErr);
+      }
+
+      if (!syncedViaProxy && supabase) {
+        try {
+          await supabase
+            .from('bookings')
+            .update({
+              status: 'Checked-Out',
+              checked_out_at: checkedOutAt,
+            })
+            .eq('id', bookingId);
+
+          if (
+            existingBooking?.guest_id &&
+            !existingBooking.guest_id.startsWith('local-') &&
+            !existingBooking.guest_id.startsWith('guest-')
+          ) {
+            const { data: guest } = await supabase
+              .from('guests')
+              .select('total_stays, total_spent')
+              .eq('id', existingBooking.guest_id)
+              .maybeSingle();
+
+            if (guest) {
+              await supabase
+                .from('guests')
+                .update({
+                  total_stays: (guest.total_stays || 0) + 1,
+                  total_spent: (guest.total_spent || 0) + Number(existingBooking.total_amount || 0),
+                })
+                .eq('id', existingBooking.guest_id);
+            }
+          }
+        } catch (dbErr) {
+          console.warn('Supabase check-out sync skipped; persisted locally:', dbErr);
+        }
       }
     }
 
@@ -1152,19 +1294,35 @@ export async function cancelBooking(
       await updateRoomStatus(roomId, hotelId, 'Room', 'Available', 'Booking cancelled');
     }
 
-    // 3. Sync with Supabase if connected
+    // 3. Sync with backend proxy / Supabase if connected
     const supabase = getSupabase();
-    if (supabase && !bookingId.startsWith('local-') && !bookingId.startsWith('book-sample-')) {
-      try {
-        await supabase
-          .from('bookings')
-          .update({
+    if (!bookingId.startsWith('local-') && !bookingId.startsWith('book-sample-')) {
+      let syncedViaProxy = false;
+      if (hasStaffToken()) {
+        const bRes = await adminDbAction({
+          table: 'bookings',
+          action: 'update',
+          filters: [{ col: 'id', op: 'eq', val: bookingId }],
+          payload: {
             status: 'Cancelled',
             cancellation_reason: cancelReason,
-          })
-          .eq('id', bookingId);
-      } catch (dbErr) {
-        console.warn('Supabase cancel sync skipped; persisted locally:', dbErr);
+          },
+        });
+        if (bRes.ok) syncedViaProxy = true;
+      }
+
+      if (!syncedViaProxy && supabase) {
+        try {
+          await supabase
+            .from('bookings')
+            .update({
+              status: 'Cancelled',
+              cancellation_reason: cancelReason,
+            })
+            .eq('id', bookingId);
+        } catch (dbErr) {
+          console.warn('Supabase cancel sync skipped; persisted locally:', dbErr);
+        }
       }
     }
 

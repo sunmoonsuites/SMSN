@@ -96,7 +96,9 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
     <div className="bg-stone-50">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(pageSchema) }}
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(pageSchema).replace(/</g, '\\u003c'),
+        }}
       />
 
       {/* Breadcrumb Navigation Bar */}

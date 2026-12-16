@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { AuditLog } from '../types';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,21 +52,38 @@ export async function logAction(
 
   saveLocalAuditLog(localEntry);
 
+  if (!isValidUuid(hotelId)) {
+    return;
+  }
+
+  const rowPayload = {
+    hotel_id: hotelId,
+    action,
+    entity,
+    entity_id: entityId || null,
+    details,
+    user_id: isValidUuid(userId) ? userId : null,
+    user_name: userName || 'System Staff',
+  };
+
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction({
+      table: 'audit_logs',
+      action: 'insert',
+      payload: [rowPayload],
+    });
+    if (proxyRes.ok || !proxyRes.fallbackAllowed) {
+      return;
+    }
+  }
+
   const supabase = getSupabase();
-  if (!supabase || !isValidUuid(hotelId)) {
+  if (!supabase) {
     return;
   }
 
   try {
-    await supabase.from('audit_logs').insert({
-      hotel_id: hotelId,
-      action,
-      entity,
-      entity_id: entityId || null,
-      details,
-      user_id: isValidUuid(userId) ? userId : null,
-      user_name: userName || 'System Staff',
-    });
+    await supabase.from('audit_logs').insert(rowPayload);
   } catch {
     // Local audit log already saved
   }
@@ -73,8 +91,29 @@ export async function logAction(
 
 export async function getAuditLogs(hotelId: string, limit: number = 50): Promise<AuditLog[]> {
   const localLogs = getLocalAuditLogs();
+  if (!isValidUuid(hotelId)) {
+    return localLogs.slice(0, limit);
+  }
+
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction<AuditLog[]>({
+      table: 'audit_logs',
+      action: 'select',
+      select: '*',
+      filters: [{ col: 'hotel_id', op: 'eq', val: hotelId }],
+      order: { col: 'created_at', ascending: false },
+      limit,
+    });
+    if (proxyRes.ok && Array.isArray(proxyRes.data)) {
+      return proxyRes.data.length > 0 ? proxyRes.data : localLogs.slice(0, limit);
+    }
+    if (!proxyRes.fallbackAllowed) {
+      return localLogs.slice(0, limit);
+    }
+  }
+
   const supabase = getSupabase();
-  if (!supabase || !isValidUuid(hotelId)) {
+  if (!supabase) {
     return localLogs.slice(0, limit);
   }
 

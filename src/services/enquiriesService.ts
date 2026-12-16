@@ -1,4 +1,5 @@
 import { getSupabase } from '../lib/supabase';
+import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { Enquiry } from '../types';
 import { logAction } from './auditService';
 import { emitPMSNotification } from './notificationService';
@@ -79,8 +80,24 @@ export async function submitEnquiry(
 
 export async function getEnquiries(hotelId: string): Promise<Enquiry[]> {
   const localList = getLocalEnquiries();
+  if (!UUID_REGEX.test(hotelId)) return localList;
+
+  if (hasStaffToken()) {
+    const proxyRes = await adminDbAction<Enquiry[]>({
+      table: 'enquiries',
+      action: 'select',
+      select: '*',
+      filters: [{ col: 'hotel_id', op: 'eq', val: hotelId }],
+      order: { col: 'created_at', ascending: false },
+    });
+    if (proxyRes.ok && Array.isArray(proxyRes.data)) {
+      return proxyRes.data.length > 0 ? proxyRes.data : localList;
+    }
+    if (!proxyRes.fallbackAllowed) return localList;
+  }
+
   const supabase = getSupabase();
-  if (!supabase || !UUID_REGEX.test(hotelId)) return localList;
+  if (!supabase) return localList;
 
   try {
     const { data, error } = await supabase
@@ -116,15 +133,36 @@ export async function updateEnquiryStatus(
   );
   saveLocalEnquiries(updated);
 
-  const supabase = getSupabase();
-  if (supabase && UUID_REGEX.test(id)) {
-    try {
-      const updates: any = { status };
-      if (internalNotes !== undefined) updates.internal_notes = internalNotes;
-      await supabase.from('enquiries').update(updates).eq('id', id);
-      await logAction(hotelId, `Marked Enquiry as ${status}`, 'Enquiry', id);
-    } catch {
-      // Handled locally
+  if (UUID_REGEX.test(id)) {
+    const updates: any = { status };
+    if (internalNotes !== undefined) updates.internal_notes = internalNotes;
+
+    let handled = false;
+    if (hasStaffToken()) {
+      const proxyRes = await adminDbAction({
+        table: 'enquiries',
+        action: 'update',
+        filters: [{ col: 'id', op: 'eq', val: id }],
+        payload: updates,
+      });
+      if (proxyRes.ok) {
+        handled = true;
+        await logAction(hotelId, `Marked Enquiry as ${status}`, 'Enquiry', id);
+      } else if (!proxyRes.fallbackAllowed) {
+        return { success: false, error: proxyRes.error };
+      }
+    }
+
+    if (!handled) {
+      const supabase = getSupabase();
+      if (supabase) {
+        try {
+          await supabase.from('enquiries').update(updates).eq('id', id);
+          await logAction(hotelId, `Marked Enquiry as ${status}`, 'Enquiry', id);
+        } catch {
+          // Handled locally
+        }
+      }
     }
   }
 
