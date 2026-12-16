@@ -17,7 +17,7 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ hotel }) => {
   const [lastWhatsAppUrl, setLastWhatsAppUrl] = useState('');
 
   const phone = getCleanHotelPhone(hotel?.phone);
-  const emailAddr = hotel?.email || 'reservations@sunmoonsuites.com';
+  const emailAddr = hotel?.email || 'sunmoonsuites@gmail.com';
   const whatsappNumber = getCleanHotelWhatsApp(hotel?.whatsapp);
 
   const whatsappGeneralUrl = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Hotel, LandmarkItem } from '../../types';
 import { DEFAULT_LANDMARKS_LIST } from '../../services/hotelService';
 import { MapPin, Navigation, Train, Building, Plane, Car, ShoppingBag } from 'lucide-react';
+import { ShareWebsiteActions } from './ShareWebsiteActions';
 
 interface LocationSectionProps {
   hotel: Hotel | null;
@@ -104,7 +105,7 @@ export const LocationSection: React.FC<LocationSectionProps> = ({ hotel }) => {
                 </div>
               </div>
 
-              <div className="pt-2">
+              <div className="pt-2 space-y-2.5">
                 <a
                   href={mapsUrl}
                   target="_blank"
@@ -114,6 +115,7 @@ export const LocationSection: React.FC<LocationSectionProps> = ({ hotel }) => {
                   <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
                   Open in Google Maps
                 </a>
+                <ShareWebsiteActions variant="card" />
               </div>
             </div>
 

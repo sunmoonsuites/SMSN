@@ -4,6 +4,7 @@ import { Hotel } from '../../types';
 import { Phone, Mail, MapPin, Lock } from 'lucide-react';
 import { getCleanHotelPhone } from '../../lib/utils';
 import { VisitorCounter } from './VisitorCounter';
+import { ShareWebsiteActions } from './ShareWebsiteActions';
 
 interface FooterProps {
   hotel: Hotel | null;
@@ -219,6 +220,7 @@ export const Footer: React.FC<FooterProps> = ({
                 <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{address}, {city}, {state} {pincode}</span>
               </div>
+              <ShareWebsiteActions variant="footer" />
             </div>
           </div>
         </div>

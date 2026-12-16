@@ -34,6 +34,10 @@ export const ROUTE_SEO_META: Record<
   {
     title: string;
     description: string;
+    ogTitle?: string;
+    ogDescription?: string;
+    twitterTitle?: string;
+    twitterDescription?: string;
     canonical: string;
     h1: string;
     primaryKeyword: string;
@@ -41,9 +45,15 @@ export const ROUTE_SEO_META: Record<
   }
 > = {
   '/': {
-    title: 'Hotel in Sector 117 Noida | Sun Moon Suites',
+    title: 'Sun Moon Suites Noida | Premium Accommodation Near Medanta Hospital',
     description:
-      'Book your stay at Sun Moon Suites, a comfortable 30-room boutique hotel in Sector 117 Noida near Medanta Hospital, Tivoli Lotus Court & Sector 76 Metro.',
+      'Book your comfortable stay at Sun Moon Suites, GT-20, Sector 117, Noida. Convenient accommodation for families, medical visitors and guests near Medanta Hospital.',
+    ogTitle: 'Sun Moon Suites | Premium Stay in Noida',
+    ogDescription:
+      'Experience comfortable accommodation at Sun Moon Suites, Sector 117, Noida. Conveniently located near Medanta Hospital. Contact us for reservations.',
+    twitterTitle: 'Sun Moon Suites | Premium Stay in Noida',
+    twitterDescription:
+      'Experience comfortable accommodation at Sun Moon Suites, Sector 117, Noida.',
     canonical: `${BASE_SITE_URL}/`,
     h1: 'Sun Moon Suites – Hotel in Sector 117 Noida',
     primaryKeyword: 'Hotel in Sector 117 Noida',
@@ -520,13 +530,26 @@ export function applyRouteSeoToDocument(pathname: string): void {
   }
 
   const landing = DEDICATED_LANDING_PAGES[normalized];
+  const routeMeta = ROUTE_SEO_META[normalized] || ROUTE_SEO_META['/'];
   const meta = landing
     ? {
         title: landing.title,
         description: landing.description,
+        ogTitle: landing.title,
+        ogDescription: landing.description,
+        twitterTitle: landing.title,
+        twitterDescription: landing.description,
         canonical: landing.canonical,
       }
-    : ROUTE_SEO_META[normalized] || ROUTE_SEO_META['/'];
+    : {
+        title: routeMeta.title,
+        description: routeMeta.description,
+        ogTitle: routeMeta.ogTitle || routeMeta.title,
+        ogDescription: routeMeta.ogDescription || routeMeta.description,
+        twitterTitle: routeMeta.twitterTitle || routeMeta.ogTitle || routeMeta.title,
+        twitterDescription: routeMeta.twitterDescription || routeMeta.ogDescription || routeMeta.description,
+        canonical: routeMeta.canonical,
+      };
 
   document.title = meta.title;
 
@@ -536,11 +559,11 @@ export function applyRouteSeoToDocument(pathname: string): void {
   };
 
   setMetaContent('meta[name="description"]', meta.description);
-  setMetaContent('meta[property="og:title"]', meta.title);
-  setMetaContent('meta[property="og:description"]', meta.description);
+  setMetaContent('meta[property="og:title"]', meta.ogTitle);
+  setMetaContent('meta[property="og:description"]', meta.ogDescription);
   setMetaContent('meta[property="og:url"]', meta.canonical);
-  setMetaContent('meta[name="twitter:title"]', meta.title);
-  setMetaContent('meta[name="twitter:description"]', meta.description);
+  setMetaContent('meta[name="twitter:title"]', meta.twitterTitle);
+  setMetaContent('meta[name="twitter:description"]', meta.twitterDescription);
 
   const canonicalEl = document.querySelector('link[rel="canonical"]');
   if (canonicalEl) {
