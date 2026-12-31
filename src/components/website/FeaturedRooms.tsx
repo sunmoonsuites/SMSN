@@ -7,7 +7,14 @@ import {
 import {
   getEffectiveRoomPrice,
   DEFAULT_INAUGURAL_OFFER_CONFIG,
+  normalizeBookingEngineConfig,
 } from '../../services/hotelService';
+import {
+  fetchLiveYanoljaRoomRates,
+  matchYanoljaEntryForCategory,
+  LiveYanoljaRateEntry,
+} from '../../services/bookingService';
+import { syncDynamicRoomOffersSchema } from '../../lib/seoConfig';
 import {
   getGalleryItems,
   getStoredGallery,
@@ -25,6 +32,7 @@ import {
   Images,
   X,
   CheckCircle2,
+  Sparkles,
 } from 'lucide-react';
 import { EmptyState } from '../common/EmptyState';
 
@@ -62,7 +70,26 @@ export const FeaturedRooms: React.FC<FeaturedRoomsProps> = ({
   const [lightboxCategory, setLightboxCategory] = useState<RoomCategory | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number>(0);
 
+  // Live eZee/Yanolja room tariffs & server Razorpay availability
+  const [liveYanoljaRates, setLiveYanoljaRates] = useState<Record<string, LiveYanoljaRateEntry>>({});
+  const [publicRazorpayEnabled, setPublicRazorpayEnabled] = useState<boolean>(false);
+
   const hotelName = hotel?.name || 'Sun Moon Suites';
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/payments/public-config', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data && typeof data === 'object') {
+          setPublicRazorpayEnabled(Boolean(data.razorpayEnabled));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (hotel?.id) {
@@ -73,19 +100,23 @@ export const FeaturedRooms: React.FC<FeaturedRoomsProps> = ({
     };
     window.addEventListener('hotel_data_updated', handleRefresh);
     return () => window.removeEventListener('hotel_data_updated', handleRefresh);
-  }, [hotel?.id]);
+  }, [hotel?.id, hotel?.booking_engine_config?.yanolja_booking_url, hotel?.booking_engine_config?.mode]);
 
   const loadData = async () => {
     if (!hotel?.id) return;
-    const [catsData, galData] = await Promise.all([
+    const [catsData, galData, liveRates] = await Promise.all([
       getRoomCategories(hotel.id, true),
       getGalleryItems(hotel.id),
+      fetchLiveYanoljaRoomRates(hotel).catch(() => ({})),
     ]);
     if (catsData && catsData.length > 0) {
       setCategories(catsData);
     }
     if (galData && galData.length > 0) {
       setGalleryItems(galData);
+    }
+    if (liveRates && Object.keys(liveRates).length > 0) {
+      setLiveYanoljaRates(liveRates);
     }
     setIsLoading(false);
   };
@@ -120,6 +151,75 @@ export const FeaturedRooms: React.FC<FeaturedRoomsProps> = ({
   const inauguralConfig = hotel?.inaugural_offer ?? DEFAULT_INAUGURAL_OFFER_CONFIG;
   const isGlobalInauguralActive =
     Boolean(inauguralConfig?.is_enabled) && Number(inauguralConfig?.offer_price) > 0;
+
+  const engineCfg = normalizeBookingEngineConfig(
+    hotel?.booking_engine_config,
+    hotel?.booking_rules
+  );
+  const prepaidDiscountPercent =
+    typeof engineCfg.prepaid_discount_percent === 'number' && engineCfg.prepaid_discount_percent > 0
+      ? engineCfg.prepaid_discount_percent
+      : 0;
+  const isRazorpayReady = Boolean(
+    engineCfg.razorpay_enabled &&
+      (Boolean(engineCfg.razorpay_key_id?.trim()) || publicRazorpayEnabled)
+  );
+  const isPrepaidOfferActive = Boolean(
+    isRazorpayReady &&
+      engineCfg.prepaid_discount_enabled !== false &&
+      engineCfg.payment_collection_mode !== 'pay_at_hotel' &&
+      prepaidDiscountPercent > 0
+  );
+
+  const getCardPricing = (cat: RoomCategory) => {
+    const priceInfo = getEffectiveRoomPrice(cat, hotel);
+    const matchedLive = matchYanoljaEntryForCategory(cat.name, liveYanoljaRates);
+    const standardPrice =
+      !priceInfo.isInauguralActive && matchedLive?.rate
+        ? matchedLive.rate
+        : priceInfo.effectivePrice;
+    const prepaidDiscountAmt = isPrepaidOfferActive
+      ? Math.round((standardPrice * prepaidDiscountPercent) / 100)
+      : 0;
+    const finalDisplayPrice = isPrepaidOfferActive
+      ? Math.max(0, standardPrice - prepaidDiscountAmt)
+      : standardPrice;
+
+    let strikePrice = 0;
+    if (isPrepaidOfferActive && standardPrice > finalDisplayPrice) {
+      strikePrice = standardPrice;
+    } else if (priceInfo.isInauguralActive && priceInfo.originalPrice > standardPrice) {
+      strikePrice = priceInfo.originalPrice;
+    } else if (matchedLive?.regularRate && matchedLive.regularRate > standardPrice) {
+      strikePrice = matchedLive.regularRate;
+    }
+
+    return {
+      priceInfo,
+      matchedLive,
+      standardPrice,
+      finalDisplayPrice,
+      strikePrice,
+    };
+  };
+
+  useEffect(() => {
+    if (categories.length === 0) return;
+    syncDynamicRoomOffersSchema(
+      categories.map((cat) => {
+        const p = getCardPricing(cat);
+        return {
+          name: cat.name,
+          description: cat.description,
+          standardPrice: p.standardPrice,
+          discountedPrice: p.finalDisplayPrice,
+          prepaidDiscountPercent,
+          isPrepaidActive: isPrepaidOfferActive,
+          availableCount: p.matchedLive?.available,
+        };
+      })
+    );
+  }, [categories, liveYanoljaRates, isPrepaidOfferActive, prepaidDiscountPercent, hotel?.inaugural_offer]);
 
   return (
     <section id="rooms" className="py-20 bg-stone-50 border-b border-stone-200">
@@ -172,7 +272,7 @@ export const FeaturedRooms: React.FC<FeaturedRoomsProps> = ({
               const totalPhotos = roomPhotos.length;
               const activeIdx = totalPhotos > 0 ? (cardPhotoIndex[cat.id] || 0) % totalPhotos : 0;
               const activePhoto = roomPhotos[activeIdx];
-              const priceInfo = getEffectiveRoomPrice(cat, hotel);
+              const { priceInfo, standardPrice, finalDisplayPrice, strikePrice } = getCardPricing(cat);
 
               return (
                 <div
@@ -213,30 +313,48 @@ export const FeaturedRooms: React.FC<FeaturedRoomsProps> = ({
                       </div>
                     )}
 
-                    {/* Inaugural Offer Badge (Top Left) */}
-                    {priceInfo.isInauguralActive && (
+                    {/* Top Left Offer Badge: Inaugural Offer OR Prepaid Online Discount */}
+                    {priceInfo.isInauguralActive ? (
                       <div className="absolute top-3 left-3 bg-amber-500 text-stone-950 px-2.5 py-1 rounded-full text-[11px] font-extrabold shadow-sm flex items-center gap-1">
                         <span>{priceInfo.badgeText}</span>
-                        {priceInfo.discountPercent > 0 && (
-                          <span className="bg-stone-900 text-amber-300 px-1.5 py-0.2 rounded-full text-[9px] uppercase">
-                            {priceInfo.discountPercent}% OFF
+                        {isPrepaidOfferActive ? (
+                          <span className="bg-emerald-800 text-white px-1.5 py-0.2 rounded-full text-[9px] uppercase">
+                            +{prepaidDiscountPercent}% ONLINE OFF
                           </span>
+                        ) : (
+                          priceInfo.discountPercent > 0 && (
+                            <span className="bg-stone-900 text-amber-300 px-1.5 py-0.2 rounded-full text-[9px] uppercase">
+                              {priceInfo.discountPercent}% OFF
+                            </span>
+                          )
                         )}
                       </div>
-                    )}
+                    ) : isPrepaidOfferActive ? (
+                      <div className="absolute top-3 left-3 bg-emerald-700 text-white px-2.5 py-1 rounded-full text-[11px] font-extrabold shadow-sm flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 text-emerald-200" aria-hidden="true" />
+                        <span>{prepaidDiscountPercent}% OFF Online Pay</span>
+                      </div>
+                    ) : null}
 
                     {/* Price Badge */}
-                    <div className="absolute top-3 right-3 bg-stone-900/90 backdrop-blur-xs text-white px-3 py-1 rounded-full text-xs font-serif font-bold shadow-xs flex items-center gap-1.5">
-                      {priceInfo.isInauguralActive &&
-                        priceInfo.originalPrice > priceInfo.effectivePrice && (
-                          <span className="text-[11px] text-stone-300 line-through font-normal opacity-85">
-                            {formatINR(priceInfo.originalPrice)}
-                          </span>
-                        )}
-                      <span className={priceInfo.isInauguralActive ? 'text-amber-300 text-sm' : ''}>
-                        {formatINR(priceInfo.effectivePrice)}
+                    <div className="absolute top-3 right-3 bg-stone-900/90 backdrop-blur-xs text-white px-3.5 py-1.5 rounded-full font-sans tabular-nums shadow-sm flex items-center gap-1.5">
+                      {strikePrice > finalDisplayPrice && (
+                        <span className="text-xs text-stone-300 line-through font-normal">
+                          {formatINR(strikePrice)}
+                        </span>
+                      )}
+                      <span
+                        className={`text-[15px] font-bold tracking-tight ${
+                          isPrepaidOfferActive
+                            ? 'text-emerald-300'
+                            : priceInfo.isInauguralActive
+                            ? 'text-amber-300'
+                            : 'text-white'
+                        }`}
+                      >
+                        {formatINR(finalDisplayPrice)}
                       </span>
-                      <span className="text-[10px] font-sans font-normal opacity-80">/ night</span>
+                      <span className="text-[11px] font-normal text-stone-300">/ night</span>
                     </div>
 
                     {/* View Only This Room's Photos Badge */}
@@ -316,6 +434,20 @@ export const FeaturedRooms: React.FC<FeaturedRoomsProps> = ({
                         </p>
                       )}
 
+                      {isPrepaidOfferActive && standardPrice > finalDisplayPrice && (
+                        <div className="mt-3 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200/80 text-[11px] text-emerald-900 flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="font-bold flex items-center gap-1">
+                            <Sparkles className="w-3 h-3 text-emerald-700 shrink-0" aria-hidden="true" />
+                            Pay Online: {formatINR(finalDisplayPrice)}/night ({prepaidDiscountPercent}% Off)
+                          </span>
+                          {engineCfg.payment_collection_mode === 'both' && (
+                            <span className="text-stone-600 font-medium">
+                              Pay at Hotel: {formatINR(standardPrice)}/night
+                            </span>
+                          )}
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-3 gap-2 pt-4 border-t border-stone-100 mt-4 text-[11px] text-stone-600 font-medium">
                         <span className="flex items-center gap-1">
                           <Bed className="w-3.5 h-3.5 text-amber-700" />
@@ -385,22 +517,32 @@ export const FeaturedRooms: React.FC<FeaturedRoomsProps> = ({
                 <h3 className="font-serif text-lg sm:text-xl font-bold text-white mt-0.5 flex items-center gap-2 flex-wrap">
                   <span>{lightboxCategory.name} —</span>
                   {(() => {
-                    const lbPrice = getEffectiveRoomPrice(lightboxCategory, hotel);
+                    const lbPrice = getCardPricing(lightboxCategory);
                     return (
                       <>
-                        {lbPrice.isInauguralActive &&
-                          lbPrice.originalPrice > lbPrice.effectivePrice && (
-                            <span className="text-sm text-stone-400 line-through font-normal">
-                              {formatINR(lbPrice.originalPrice)}
-                            </span>
-                          )}
-                        <span className="text-amber-300">
-                          {formatINR(lbPrice.effectivePrice)} / night
-                        </span>
-                        {lbPrice.isInauguralActive && (
-                          <span className="px-2 py-0.5 bg-amber-500 text-stone-950 text-[10px] font-sans font-extrabold rounded-full">
-                            {lbPrice.badgeText}
+                        {lbPrice.strikePrice > lbPrice.finalDisplayPrice && (
+                          <span className="text-sm text-stone-400 line-through font-sans tabular-nums font-normal">
+                            {formatINR(lbPrice.strikePrice)}
                           </span>
+                        )}
+                        <span
+                          className={`font-sans tabular-nums font-bold ${
+                            isPrepaidOfferActive ? 'text-emerald-300' : 'text-amber-300'
+                          }`}
+                        >
+                          {formatINR(lbPrice.finalDisplayPrice)}{' '}
+                          <span className="text-xs font-normal text-stone-300">/ night</span>
+                        </span>
+                        {isPrepaidOfferActive ? (
+                          <span className="px-2 py-0.5 bg-emerald-600 text-white text-[10px] font-sans font-extrabold rounded-full">
+                            {prepaidDiscountPercent}% Off Online Pay
+                          </span>
+                        ) : (
+                          lbPrice.priceInfo.isInauguralActive && (
+                            <span className="px-2 py-0.5 bg-amber-500 text-stone-950 text-[10px] font-sans font-extrabold rounded-full">
+                              {lbPrice.priceInfo.badgeText}
+                            </span>
+                          )
                         )}
                       </>
                     );

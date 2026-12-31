@@ -3,7 +3,7 @@
   "info": {
     "title": "Sun Moon Suites Sector 117 Noida Reservation API",
     "version": "1.0.0",
-    "description": "Official room availability search and direct booking endpoints for Sun Moon Suites (GT-20, Sector 117, Noida, Uttar Pradesh 201316)."
+    "description": "Official room availability search, live eZee/Yanolja synchronized tariffs, Prepaid Online Instant Discount pricing, and direct booking endpoints for Sun Moon Suites (GT-20, Sector 117, Noida, Uttar Pradesh 201316)."
   },
   "servers": [
     {
@@ -14,7 +14,7 @@
     "/": {
       "get": {
         "operationId": "searchRoomAvailability",
-        "summary": "Search hotel room availability and tariffs at Sun Moon Suites Noida",
+        "summary": "Search live hotel room availability, standard rates, and Prepaid Online discounted tariffs at Sun Moon Suites Noida",
         "parameters": [
           {
             "name": "checkIn",

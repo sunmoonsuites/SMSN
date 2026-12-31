@@ -570,3 +570,97 @@ export function applyRouteSeoToDocument(pathname: string): void {
     canonicalEl.setAttribute('href', meta.canonical);
   }
 }
+
+export interface DynamicRoomSchemaItem {
+  name: string;
+  description?: string;
+  standardPrice: number;
+  discountedPrice: number;
+  prepaidDiscountPercent: number;
+  isPrepaidActive: boolean;
+  availableCount?: number;
+}
+
+/**
+ * Dynamically injects/updates live room tariffs & Prepaid Online Discount offers
+ * into Schema.org JSON-LD for Google, Search Engines, and AI search crawlers.
+ */
+export function syncDynamicRoomOffersSchema(rooms: DynamicRoomSchemaItem[]): void {
+  if (typeof document === 'undefined' || !Array.isArray(rooms) || rooms.length === 0) return;
+
+  const validRooms = rooms.filter((r) => r.discountedPrice > 0 || r.standardPrice > 0);
+  if (validRooms.length === 0) return;
+
+  const prices = validRooms.map((r) => (r.discountedPrice > 0 ? r.discountedPrice : r.standardPrice));
+  const minPrice = Math.min(...prices);
+  const maxPrice = Math.max(...prices);
+  const priceRange =
+    minPrice === maxPrice
+      ? `INR ${minPrice}`
+      : `INR ${minPrice} - INR ${maxPrice}`;
+
+  const schemaPayload = {
+    '@context': 'https://schema.org',
+    '@type': ['Hotel', 'LodgingBusiness'],
+    '@id': `${BASE_SITE_URL}/#hotel`,
+    name: 'Sun Moon Suites',
+    url: `${BASE_SITE_URL}/`,
+    priceRange,
+    makesOffer: validRooms.map((room) => {
+      const effectivePrice = room.discountedPrice > 0 ? room.discountedPrice : room.standardPrice;
+      const hasDiscount = room.isPrepaidActive && room.standardPrice > effectivePrice && room.prepaidDiscountPercent > 0;
+      return {
+        '@type': 'Offer',
+        name: hasDiscount
+          ? `${room.name} (${room.prepaidDiscountPercent}% Off Prepaid Online)`
+          : `${room.name} Direct Tariff`,
+        description: hasDiscount
+          ? `Book ${room.name} online via Razorpay to save ${room.prepaidDiscountPercent}% off the standard live rate of INR ${room.standardPrice}/night.`
+          : room.description || `Direct hotel room booking for ${room.name} at Sun Moon Suites Noida.`,
+        price: String(effectivePrice),
+        priceCurrency: 'INR',
+        availability:
+          room.availableCount === 0
+            ? 'https://schema.org/OutOfStock'
+            : 'https://schema.org/InStock',
+        url: `${BASE_SITE_URL}/rooms`,
+        ...(hasDiscount
+          ? {
+              priceSpecification: [
+                {
+                  '@type': 'UnitPriceSpecification',
+                  price: String(effectivePrice),
+                  priceCurrency: 'INR',
+                  priceType: 'https://schema.org/SalePrice',
+                  unitText: 'NIGHT',
+                },
+                {
+                  '@type': 'UnitPriceSpecification',
+                  price: String(room.standardPrice),
+                  priceCurrency: 'INR',
+                  priceType: 'https://schema.org/ListPrice',
+                  unitText: 'NIGHT',
+                },
+              ],
+            }
+          : {}),
+        itemOffered: {
+          '@type': 'HotelRoom',
+          name: room.name,
+          ...(room.description ? { description: room.description } : {}),
+        },
+      };
+    }),
+  };
+
+  const scriptId = 'sunmoon-live-offers-jsonld';
+  let scriptEl = document.getElementById(scriptId) as HTMLScriptElement | null;
+  if (!scriptEl) {
+    scriptEl = document.createElement('script');
+    scriptEl.id = scriptId;
+    scriptEl.type = 'application/ld+json';
+    document.head.appendChild(scriptEl);
+  }
+  scriptEl.textContent = JSON.stringify(schemaPayload).replace(/</g, '\\u003c');
+}
+

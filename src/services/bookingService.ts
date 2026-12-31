@@ -1,10 +1,16 @@
 import { getSupabase } from '../lib/supabase';
 import { adminDbAction, hasStaffToken } from '../lib/adminDbProxy';
 import { getStaffAuthHeaders } from '../lib/authSession';
-import { Booking, BookingStatus, Room, RoomCategory } from '../types';
+import { Booking, BookingStatus, Hotel, Room, RoomCategory } from '../types';
 import { logAction } from './auditService';
 import { findOrCreateGuest } from './guestsService';
-import { generateBookingRef, calculateNights, calculateGST } from '../lib/utils';
+import {
+  generateBookingRef,
+  calculateNights,
+  calculateGST,
+  getTodayLocalDateStr,
+  getNextDayLocalDateStr,
+} from '../lib/utils';
 import { updateRoomStatus, getRoomCategories, getRooms, DEFAULT_ROOM_CATEGORIES } from './roomsService';
 import {
   getEffectiveRoomPrice,
@@ -13,6 +19,30 @@ import {
   normalizeBookingEngineConfig,
 } from './hotelService';
 import { emitPMSNotification } from './notificationService';
+
+export interface YanoljaMealPlanOption {
+  planKey: string;
+  code: 'EP' | 'CP' | 'MAP' | 'AP' | 'MEAL';
+  label: string;
+  shortLabel: string;
+  ratePerNight: number;
+  regularRatePerNight: number;
+  subtotal: number;
+  tax: number;
+  total: number;
+  gstRate: number;
+  roomTypeUnkid?: string;
+  roomRateUnkid?: string;
+  offerTitle?: string;
+  specialDiscount?: string;
+  cancellationPolicy?: string;
+  isNonRefundable?: boolean;
+  mealPlan?: {
+    breakfast?: boolean;
+    lunch?: boolean;
+    dinner?: boolean;
+  };
+}
 
 export interface AvailabilityResult {
   categoryId: string;
@@ -38,6 +68,8 @@ export interface AvailabilityResult {
     lunch?: boolean;
     dinner?: boolean;
   };
+  mealPlanOptions?: YanoljaMealPlanOption[];
+  selectedMealPlanLabel?: string;
 }
 
 function getLocalBookings(hotelId: string): Booking[] {
@@ -221,6 +253,225 @@ function enrichBookingRecord(
 // Production bookings: Zero mock bookings by default
 export const SAMPLE_DEFAULT_BOOKINGS: Booking[] = [];
 
+export interface LiveYanoljaRateEntry {
+  roomName?: string;
+  available?: number;
+  rate?: number;
+  regularRate?: number;
+  offerTitle?: string;
+  specialDiscount?: string;
+  cancellationPolicy?: string;
+  isNonRefundable?: boolean;
+  mealPlan?: { breakfast?: boolean; lunch?: boolean; dinner?: boolean };
+  roomTypeUnkid?: string;
+  roomRateUnkid?: string;
+  synced?: boolean;
+}
+
+export function detectMealPlanInfo(
+  roomName?: string,
+  mealPlan?: { breakfast?: boolean; lunch?: boolean; dinner?: boolean }
+): {
+  code: 'EP' | 'CP' | 'MAP' | 'AP' | 'MEAL';
+  label: string;
+  shortLabel: string;
+} {
+  const name = String(roomName || '').trim();
+  const hasBreakfast = Boolean(mealPlan?.breakfast);
+  const hasLunch = Boolean(mealPlan?.lunch);
+  const hasDinner = Boolean(mealPlan?.dinner);
+
+  if (
+    (hasBreakfast && hasLunch && hasDinner) ||
+    /(?:^|[\s\-_/])ap(?:$|[\s\-_/])|full\s*board|all\s*meals/i.test(name)
+  ) {
+    return {
+      code: 'AP',
+      label: 'All Meals (AP)',
+      shortLabel: 'Breakfast + Lunch + Dinner (AP)',
+    };
+  }
+  if (
+    (hasBreakfast && (hasLunch || hasDinner)) ||
+    /(?:^|[\s\-_/])map(?:$|[\s\-_/])|half\s*board/i.test(name)
+  ) {
+    const secondMeal = hasLunch && !hasDinner ? 'Lunch' : 'Dinner';
+    return {
+      code: 'MAP',
+      label: `Breakfast + ${secondMeal} (MAP)`,
+      shortLabel: `Breakfast + ${secondMeal} (MAP)`,
+    };
+  }
+  if (
+    hasBreakfast ||
+    /(?:^|[\s\-_/])cp(?:$|[\s\-_/])|with\s*breakfast|breakfast\s*included/i.test(name)
+  ) {
+    return {
+      code: 'CP',
+      label: 'With Breakfast (CP)',
+      shortLabel: 'Breakfast Included (CP)',
+    };
+  }
+  return {
+    code: 'EP',
+    label: 'Room Only (EP)',
+    shortLabel: 'Room Only (EP)',
+  };
+}
+
+export function normalizeRoomCategoryMatchKey(name: string): string {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[\s\-_]+(ep|cp|map|ap)\b/gi, '')
+    .replace(/\brooms?\b/gi, '')
+    .replace(/\bsuites\b/gi, 'suite')
+    .replace(/[^a-z0-9]/g, '')
+    .trim();
+}
+
+export function matchYanoljaEntryForCategory(
+  categoryName: string,
+  availabilityMap: Record<string, LiveYanoljaRateEntry>
+): LiveYanoljaRateEntry | undefined {
+  const rawCatName = String(categoryName || '').toLowerCase().trim();
+  const cleanCatName = normalizeRoomCategoryMatchKey(categoryName);
+  if (availabilityMap[rawCatName]) return availabilityMap[rawCatName];
+  if (cleanCatName && availabilityMap[cleanCatName]) return availabilityMap[cleanCatName];
+  const sortedEntries = Object.entries(availabilityMap).sort(
+    ([a], [b]) => b.length - a.length
+  );
+  return sortedEntries.find(
+    ([k]) =>
+      k === cleanCatName ||
+      (cleanCatName && (k.includes(cleanCatName) || cleanCatName.includes(k))) ||
+      (rawCatName && (k.includes(rawCatName) || rawCatName.includes(k)))
+  )?.[1];
+}
+
+let cachedLiveRates: {
+  key: string;
+  expiresAt: number;
+  data: Record<string, LiveYanoljaRateEntry>;
+} | null = null;
+
+/**
+ * Fetches today's live room tariffs from eZee/Yanolja inbuilt link for display on
+ * Homepage Room Cards & SEO structured data, without blocking initial render.
+ */
+export async function fetchLiveYanoljaRoomRates(
+  hotel?: Partial<Hotel> | null
+): Promise<Record<string, LiveYanoljaRateEntry>> {
+  const localHotel = hotel || getStoredLocalConfig();
+  const engineCfg = normalizeBookingEngineConfig(
+    localHotel?.booking_engine_config,
+    localHotel?.booking_rules
+  );
+
+  const activeMode = engineCfg.mode || 'yanolja_link_inbuilt';
+  const isLinkInbuiltActive =
+    engineCfg.is_enabled !== false &&
+    activeMode !== 'local_only' &&
+    (activeMode === 'yanolja_link_inbuilt' ||
+      activeMode === 'builtin' ||
+      activeMode === 'yanolja_redirect' ||
+      (activeMode === 'yanolja_api' && !engineCfg?.yanolja_api_key?.trim()));
+
+  if (!isLinkInbuiltActive) {
+    return {};
+  }
+
+  const bookingUrl =
+    engineCfg?.yanolja_booking_url?.trim() || 'https://letsbook.me/booking/sunmoonsuites';
+  const checkInDate = getTodayLocalDateStr();
+  const checkOutDate = getNextDayLocalDateStr(checkInDate);
+  const cacheKey = `${bookingUrl}:${checkInDate}`;
+
+  if (cachedLiveRates && cachedLiveRates.key === cacheKey && cachedLiveRates.expiresAt > Date.now()) {
+    return cachedLiveRates.data;
+  }
+
+  const map: Record<string, LiveYanoljaRateEntry> = {};
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const query = new URLSearchParams({
+      bookingUrl,
+      checkIn: checkInDate,
+      checkOut: checkOutDate,
+      adults: '2',
+      children: '0',
+    });
+    const resp = await fetch(`/api/yanolja/link-availability?${query.toString()}`, {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    clearTimeout(timer);
+    const ct = resp.headers.get('content-type') || '';
+    if (resp.ok && ct.includes('application/json')) {
+      const linkData = await resp.json();
+      const rooms = Array.isArray(linkData?.rooms) ? linkData.rooms : [];
+      rooms.forEach((item: any) => {
+        const rawRoomName = String(item?.roomName || '').toLowerCase().trim();
+        const rawRoomType = String(item?.roomType || '').toLowerCase().trim();
+        const avail = Number(item?.availableRooms ?? -1);
+        const stayPricePreTax = Number(item?.discountedStayPrice || item?.stayPrice || 0);
+        const rate = Number(item?.perNightRate || 0) || (stayPricePreTax > 0 ? Math.round(stayPricePreTax) : 0);
+        const regPreTax = Number(item?.stayPrice || 0);
+        const regularRate = Number(item?.regularPerNightRate || 0) || (regPreTax > 0 ? Math.round(regPreTax) : 0);
+
+        const entry: LiveYanoljaRateEntry = {
+          roomName: item?.roomName ? String(item.roomName).trim() : undefined,
+          available: avail >= 0 ? avail : undefined,
+          rate: rate > 0 ? rate : undefined,
+          regularRate: regularRate > 0 ? regularRate : undefined,
+          offerTitle: item?.offerTitle ? String(item.offerTitle).trim() : undefined,
+          specialDiscount: item?.specialDiscount ? String(item.specialDiscount).trim() : undefined,
+          cancellationPolicy: item?.cancellationPolicy
+            ? String(item.cancellationPolicy).trim()
+            : undefined,
+          isNonRefundable: Boolean(item?.isNonRefundable),
+          mealPlan: item?.mealPlan
+            ? {
+                breakfast: Boolean(item.mealPlan.breakfast),
+                lunch: Boolean(item.mealPlan.lunch),
+                dinner: Boolean(item.mealPlan.dinner),
+              }
+            : undefined,
+          roomTypeUnkid: item?.roomTypeUnkid ? String(item.roomTypeUnkid) : undefined,
+          roomRateUnkid: item?.roomRateUnkid ? String(item.roomRateUnkid) : undefined,
+          synced: true,
+        };
+
+        const assignLowest = (key: string) => {
+          if (!key) return;
+          const existing = map[key];
+          if (!existing || ((entry.rate ?? Infinity) > 0 && (entry.rate ?? Infinity) < (existing.rate ?? Infinity))) {
+            map[key] = entry;
+          }
+        };
+
+        [rawRoomName, rawRoomType].forEach((candidate) => {
+          if (!candidate) return;
+          assignLowest(candidate);
+          const clean = normalizeRoomCategoryMatchKey(candidate);
+          if (clean) assignLowest(clean);
+        });
+      });
+
+      if (Object.keys(map).length > 0) {
+        cachedLiveRates = {
+          key: cacheKey,
+          expiresAt: Date.now() + 2 * 60 * 1000,
+          data: map,
+        };
+      }
+    }
+  } catch {
+    // Non-blocking fallback to database base_price
+  }
+  return map;
+}
+
 /**
  * Real availability calculation against actual Supabase records or local state.
  * Prevents double-booking by checking date overlap with active reservations.
@@ -280,22 +531,7 @@ export async function checkRoomAvailability(
     localHotel?.booking_engine_config,
     localHotel?.booking_rules
   );
-  const yanoljaAvailabilityMap: Record<
-    string,
-    {
-      available?: number;
-      rate?: number;
-      regularRate?: number;
-      offerTitle?: string;
-      specialDiscount?: string;
-      cancellationPolicy?: string;
-      isNonRefundable?: boolean;
-      mealPlan?: { breakfast?: boolean; lunch?: boolean; dinner?: boolean };
-      roomTypeUnkid?: string;
-      roomRateUnkid?: string;
-      synced?: boolean;
-    }
-  > = {};
+  const yanoljaAvailabilityMap: Record<string, LiveYanoljaRateEntry[]> = {};
 
   const activeMode = engineCfg.mode || 'yanolja_link_inbuilt';
   const isLinkInbuiltActive =
@@ -305,14 +541,21 @@ export async function checkRoomAvailability(
       activeMode === 'builtin' ||
       (activeMode === 'yanolja_api' && !engineCfg?.yanolja_api_key?.trim()));
 
-  const normalizeRoomKey = (name: string) =>
-    String(name || '')
-      .toLowerCase()
-      .replace(/-(ep|cp|map|ap)$/i, '')
-      .replace(/\brooms?\b/gi, '')
-      .replace(/\bsuites\b/gi, 'suite')
-      .replace(/[^a-z0-9]/g, '')
-      .trim();
+  const normalizeRoomKey = (name: string) => normalizeRoomCategoryMatchKey(name);
+
+  const pushYanoljaPlan = (key: string, entry: LiveYanoljaRateEntry) => {
+    if (!key) return;
+    if (!yanoljaAvailabilityMap[key]) {
+      yanoljaAvailabilityMap[key] = [];
+    }
+    const uid = entry.roomRateUnkid || `${entry.roomName || ''}:${entry.rate || 0}`;
+    const alreadyExists = yanoljaAvailabilityMap[key].some(
+      (p) => (p.roomRateUnkid || `${p.roomName || ''}:${p.rate || 0}`) === uid
+    );
+    if (!alreadyExists) {
+      yanoljaAvailabilityMap[key].push(entry);
+    }
+  };
 
   if (isLinkInbuiltActive) {
     try {
@@ -349,7 +592,8 @@ export async function checkRoomAvailability(
             Number(item?.regularPerNightRate || 0) ||
             (fallbackRegularPreTax > 0 ? Math.round(fallbackRegularPreTax / stayNights) : 0);
 
-          const entry = {
+          const entry: LiveYanoljaRateEntry = {
+            roomName: item?.roomName ? String(item.roomName).trim() : undefined,
             available: avail >= 0 ? avail : undefined,
             rate: rate > 0 ? rate : undefined,
             regularRate: regularRate > 0 ? regularRate : undefined,
@@ -375,10 +619,10 @@ export async function checkRoomAvailability(
 
           [rawRoomName, rawRoomType].forEach((candidate) => {
             if (!candidate) return;
-            yanoljaAvailabilityMap[candidate] = entry;
+            pushYanoljaPlan(candidate, entry);
             const clean = normalizeRoomKey(candidate);
             if (clean) {
-              yanoljaAvailabilityMap[clean] = entry;
+              pushYanoljaPlan(clean, entry);
             }
           });
         });
@@ -417,14 +661,16 @@ export async function checkRoomAvailability(
             item?.room_rates_info?.avg_per_night_without_tax ?? item?.Base_Price ?? 0
           );
           if (rawName) {
-            const entry = {
+            const entry: LiveYanoljaRateEntry = {
+              roomName: String(item?.Room_Name || item?.Roomtype_Name || '').trim(),
               available: avail >= 0 ? avail : undefined,
               rate: rate > 0 ? rate : undefined,
+              roomRateUnkid: item?.Room_Rate_Unkid ? String(item.Room_Rate_Unkid) : undefined,
               synced: true,
             };
-            yanoljaAvailabilityMap[rawName] = entry;
+            pushYanoljaPlan(rawName, entry);
             if (cleanName) {
-              yanoljaAvailabilityMap[cleanName] = entry;
+              pushYanoljaPlan(cleanName, entry);
             }
           }
         });
@@ -450,7 +696,7 @@ export async function checkRoomAvailability(
     const rawCatName = cat.name.toLowerCase().trim();
     const cleanCatName = normalizeRoomKey(cat.name);
 
-    const matchedYanolja =
+    const matchedPlansRaw =
       yanoljaAvailabilityMap[rawCatName] ||
       yanoljaAvailabilityMap[cleanCatName] ||
       sortedYanoljaEntries.find(
@@ -459,29 +705,88 @@ export async function checkRoomAvailability(
           (cleanCatName && (k.includes(cleanCatName) || cleanCatName.includes(k))) ||
           k.includes(rawCatName) ||
           rawCatName.includes(k)
-      )?.[1];
+      )?.[1] ||
+      [];
+
+    const { effectivePrice, isInauguralActive } = getEffectiveRoomPrice(cat);
+
+    // Build sorted mealPlanOptions when eZee returns one or more plans
+    const seenPlanKeys = new Set<string>();
+    const mealPlanOptions: YanoljaMealPlanOption[] = [];
+
+    if (!isInauguralActive && matchedPlansRaw.length > 0) {
+      const sortedRaw = [...matchedPlansRaw].sort(
+        (a, b) => (a.rate ?? Infinity) - (b.rate ?? Infinity)
+      );
+      sortedRaw.forEach((planEntry, idx) => {
+        const planRate = planEntry.rate || effectivePrice;
+        const planRegularRate =
+          planEntry.regularRate || Number(cat.base_price || planRate);
+        const planMeta = detectMealPlanInfo(planEntry.roomName, planEntry.mealPlan);
+        const dedupKey = planEntry.roomRateUnkid || `${planMeta.code}:${planRate}`;
+        if (seenPlanKeys.has(dedupKey)) return;
+        seenPlanKeys.add(dedupKey);
+
+        const planSubtotal = planRate * nights;
+        const planGst = calculateGST(
+          planSubtotal,
+          engineCfg.gst_rate_below_7500,
+          engineCfg.gst_rate_above_7500,
+          engineCfg.gst_threshold_amount,
+          engineCfg.gst_slabs,
+          planRate
+        );
+
+        mealPlanOptions.push({
+          planKey: planEntry.roomRateUnkid || `${planMeta.code}-${idx}`,
+          code: planMeta.code,
+          label: planMeta.label,
+          shortLabel: planMeta.shortLabel,
+          ratePerNight: planRate,
+          regularRatePerNight: planRegularRate,
+          subtotal: planSubtotal,
+          tax: planGst.tax,
+          total: planGst.total,
+          gstRate: planGst.rate,
+          roomTypeUnkid: planEntry.roomTypeUnkid,
+          roomRateUnkid: planEntry.roomRateUnkid,
+          offerTitle: planEntry.offerTitle,
+          specialDiscount: planEntry.specialDiscount,
+          cancellationPolicy: planEntry.cancellationPolicy,
+          isNonRefundable: planEntry.isNonRefundable,
+          mealPlan: planEntry.mealPlan,
+        });
+      });
+    }
+
+    const matchedYanolja =
+      [...matchedPlansRaw].sort((a, b) => (a.rate ?? Infinity) - (b.rate ?? Infinity))[0];
 
     if (matchedYanolja?.available !== undefined) {
       count = matchedYanolja.available;
     }
 
-    const { effectivePrice, isInauguralActive } = getEffectiveRoomPrice(cat);
+    const primaryPlan = mealPlanOptions[0];
     const finalRate =
-      !isInauguralActive && matchedYanolja?.rate ? matchedYanolja.rate : effectivePrice;
+      !isInauguralActive && (primaryPlan?.ratePerNight || matchedYanolja?.rate)
+        ? (primaryPlan?.ratePerNight || matchedYanolja?.rate!)
+        : effectivePrice;
     const hasYanoljaOffer = !isInauguralActive && Boolean(matchedYanolja?.synced);
     const regularRatePerNight =
-      hasYanoljaOffer && matchedYanolja?.regularRate
-        ? matchedYanolja.regularRate
+      hasYanoljaOffer && (primaryPlan?.regularRatePerNight || matchedYanolja?.regularRate)
+        ? (primaryPlan?.regularRatePerNight || matchedYanolja?.regularRate!)
         : Number(cat.base_price || finalRate);
-    const subtotal = finalRate * nights;
-    const { tax, total, rate } = calculateGST(
-      subtotal,
-      engineCfg.gst_rate_below_7500,
-      engineCfg.gst_rate_above_7500,
-      engineCfg.gst_threshold_amount,
-      engineCfg.gst_slabs,
-      finalRate
-    );
+    const subtotal = primaryPlan ? primaryPlan.subtotal : finalRate * nights;
+    const gstCalc = primaryPlan
+      ? { tax: primaryPlan.tax, total: primaryPlan.total, rate: primaryPlan.gstRate }
+      : calculateGST(
+          subtotal,
+          engineCfg.gst_rate_below_7500,
+          engineCfg.gst_rate_above_7500,
+          engineCfg.gst_threshold_amount,
+          engineCfg.gst_slabs,
+          finalRate
+        );
 
     results.push({
       categoryId: cat.id,
@@ -492,17 +797,25 @@ export async function checkRoomAvailability(
       regularRatePerNight,
       totalNights: nights,
       subtotal,
-      tax,
-      total,
-      gstRate: rate,
-      yanoljaRoomTypeUnkid: matchedYanolja?.roomTypeUnkid,
-      yanoljaRoomRateUnkid: matchedYanolja?.roomRateUnkid,
+      tax: gstCalc.tax,
+      total: gstCalc.total,
+      gstRate: gstCalc.rate,
+      yanoljaRoomTypeUnkid: primaryPlan?.roomTypeUnkid || matchedYanolja?.roomTypeUnkid,
+      yanoljaRoomRateUnkid: primaryPlan?.roomRateUnkid || matchedYanolja?.roomRateUnkid,
       yanoljaSynced: Boolean(matchedYanolja?.synced),
-      yanoljaOfferTitle: hasYanoljaOffer ? matchedYanolja?.offerTitle : undefined,
-      yanoljaSpecialDiscount: hasYanoljaOffer ? matchedYanolja?.specialDiscount : undefined,
-      yanoljaCancellationPolicy: hasYanoljaOffer ? matchedYanolja?.cancellationPolicy : undefined,
-      yanoljaIsNonRefundable: hasYanoljaOffer ? matchedYanolja?.isNonRefundable : undefined,
-      yanoljaMealPlan: hasYanoljaOffer ? matchedYanolja?.mealPlan : undefined,
+      yanoljaOfferTitle: hasYanoljaOffer ? (primaryPlan?.offerTitle || matchedYanolja?.offerTitle) : undefined,
+      yanoljaSpecialDiscount: hasYanoljaOffer
+        ? (primaryPlan?.specialDiscount || matchedYanolja?.specialDiscount)
+        : undefined,
+      yanoljaCancellationPolicy: hasYanoljaOffer
+        ? (primaryPlan?.cancellationPolicy || matchedYanolja?.cancellationPolicy)
+        : undefined,
+      yanoljaIsNonRefundable: hasYanoljaOffer
+        ? (primaryPlan?.isNonRefundable ?? matchedYanolja?.isNonRefundable)
+        : undefined,
+      yanoljaMealPlan: hasYanoljaOffer ? (primaryPlan?.mealPlan || matchedYanolja?.mealPlan) : undefined,
+      mealPlanOptions: mealPlanOptions.length > 0 ? mealPlanOptions : undefined,
+      selectedMealPlanLabel: primaryPlan?.shortLabel,
     });
   }
 

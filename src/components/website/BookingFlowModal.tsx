@@ -84,6 +84,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
   const [isLoadingAvailability, setIsLoadingAvailability] = useState(false);
   const [availableCategories, setAvailableCategories] = useState<AvailabilityResult[]>([]);
   const [selectedResult, setSelectedResult] = useState<AvailabilityResult | null>(null);
+  const [selectedPlanByCategory, setSelectedPlanByCategory] = useState<Record<string, string>>({});
 
   // Guest Details
   const [guestFirstName, setGuestFirstName] = useState('');
@@ -583,6 +584,16 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
     setIsSubmitting(true);
     setSubmitError('');
 
+    const mealPlanNote =
+      selectedResult.mealPlanOptions &&
+      selectedResult.mealPlanOptions.length > 1 &&
+      selectedResult.selectedMealPlanLabel
+        ? `Meal Plan: ${selectedResult.selectedMealPlanLabel}`
+        : '';
+    const combinedSpecialRequests = [specialRequests.trim(), mealPlanNote]
+      .filter(Boolean)
+      .join(' | ');
+
     const res = await createBooking({
       hotelId: hotel.id,
       guestName: `${guestFirstName.trim()} ${guestLastName.trim()}`.trim(),
@@ -600,7 +611,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
       source: 'Website',
       promoCode: !isOfferAlreadyApplied ? appliedPromo?.code : undefined,
       discountAmount: effectiveDiscountTotal,
-      specialRequests: specialRequests.trim() || undefined,
+      specialRequests: combinedSpecialRequests || undefined,
       paymentStatus: paymentRef ? 'Paid' : 'Pending',
       paidAmount: paymentRef ? grandTotal : 0,
       paymentReference: paymentRef,
@@ -850,7 +861,36 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
               </div>
             ) : (
               <div className="space-y-3 max-h-[50vh] overflow-y-auto pr-1">
-                {availableCategories.map((result) => {
+                {availableCategories.map((baseResult) => {
+                  const planOptions = baseResult.mealPlanOptions || [];
+                  const activePlanKey = selectedPlanByCategory[baseResult.categoryId];
+                  const activePlan =
+                    planOptions.length > 0
+                      ? planOptions.find((p) => p.planKey === activePlanKey) || planOptions[0]
+                      : undefined;
+
+                  const result: AvailabilityResult = activePlan
+                    ? {
+                        ...baseResult,
+                        ratePerNight: activePlan.ratePerNight,
+                        regularRatePerNight: activePlan.regularRatePerNight,
+                        subtotal: activePlan.subtotal,
+                        tax: activePlan.tax,
+                        total: activePlan.total,
+                        gstRate: activePlan.gstRate,
+                        yanoljaRoomTypeUnkid:
+                          activePlan.roomTypeUnkid || baseResult.yanoljaRoomTypeUnkid,
+                        yanoljaRoomRateUnkid:
+                          activePlan.roomRateUnkid || baseResult.yanoljaRoomRateUnkid,
+                        yanoljaOfferTitle: activePlan.offerTitle,
+                        yanoljaSpecialDiscount: activePlan.specialDiscount,
+                        yanoljaCancellationPolicy: activePlan.cancellationPolicy,
+                        yanoljaIsNonRefundable: activePlan.isNonRefundable,
+                        yanoljaMealPlan: activePlan.mealPlan,
+                        selectedMealPlanLabel: activePlan.shortLabel,
+                      }
+                    : baseResult;
+
                   const isAvailable = result.availableRoomCount > 0;
                   const isSelected = selectedResult?.categoryId === result.categoryId;
                   const cardInauguralInfo = getEffectiveRoomPrice(result.category, hotel);
@@ -873,6 +913,45 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                     ? hotel?.inaugural_offer?.badge_text || '🎉 Inaugural Offer'
                     : 'Direct Offer';
 
+                  const cardPrepaidPerNightDiscount = isPrepaidDiscountEligible
+                    ? Math.round((result.ratePerNight * prepaidDiscountPercent) / 100)
+                    : 0;
+                  const cardPrepaidPerNight = isPrepaidDiscountEligible
+                    ? Math.max(0, result.ratePerNight - cardPrepaidPerNightDiscount)
+                    : result.ratePerNight;
+                  const cardPrepaidStayDiscount = isPrepaidDiscountEligible
+                    ? Math.round((result.subtotal * prepaidDiscountPercent) / 100)
+                    : 0;
+                  const cardPrepaidSubtotal = Math.max(0, result.subtotal - cardPrepaidStayDiscount);
+                  const cardPrepaidPerRoomPerNight =
+                    nights > 0 ? cardPrepaidSubtotal / nights : cardPrepaidPerNight;
+                  const cardPrepaidGstRate = isPrepaidDiscountEligible
+                    ? matchGSTRate(
+                        cardPrepaidPerRoomPerNight,
+                        gstSlabs,
+                        gstRateBelow,
+                        gstRateAbove,
+                        gstThreshold
+                      )
+                    : (result.gstRate ?? 5);
+                  const cardPrepaidTax = Math.round((cardPrepaidSubtotal * cardPrepaidGstRate) / 100);
+                  const cardPrepaidTotal = cardPrepaidSubtotal + cardPrepaidTax;
+                  const showCardPrepaidCut =
+                    isPrepaidDiscountEligible && cardPrepaidPerNight < result.ratePerNight;
+
+                  const singleMealLabel = result.yanoljaMealPlan
+                    ? result.yanoljaMealPlan.breakfast &&
+                      result.yanoljaMealPlan.lunch &&
+                      result.yanoljaMealPlan.dinner
+                      ? 'All Meals Included (AP)'
+                      : result.yanoljaMealPlan.breakfast &&
+                        (result.yanoljaMealPlan.lunch || result.yanoljaMealPlan.dinner)
+                      ? `Breakfast + ${result.yanoljaMealPlan.dinner ? 'Dinner' : 'Lunch'} (MAP)`
+                      : result.yanoljaMealPlan.breakfast
+                      ? 'Breakfast Included'
+                      : 'Room only'
+                    : '';
+
                   return (
                     <div
                       key={result.categoryId}
@@ -885,7 +964,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                       }`}
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div className="space-y-1">
+                        <div className="space-y-1 flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <h4 className="font-serif text-base font-bold text-stone-900">
                               {result.category.name}
@@ -928,10 +1007,7 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                               <div className="flex flex-wrap items-center gap-3 text-[11px] pt-0.5">
                                 {result.yanoljaMealPlan && (
                                   <span className="text-emerald-700 font-medium">
-                                    ✓{' '}
-                                    {result.yanoljaMealPlan.breakfast
-                                      ? 'Breakfast Included'
-                                      : 'Room only'}
+                                    ✓ {singleMealLabel}
                                   </span>
                                 )}
                                 {result.yanoljaCancellationPolicy && (
@@ -949,6 +1025,73 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                               </div>
                             )}
 
+                          {/* Auto-activated Multi-Meal-Plan Selector when eZee returns >1 plan (EP/CP/MAP/AP) */}
+                          {planOptions.length > 1 && (
+                            <div className="pt-2">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-stone-500 mb-1.5">
+                                Select Meal Plan
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {planOptions.map((plan) => {
+                                  const isPlanActive = activePlan?.planKey === plan.planKey;
+                                  const planDisplayRate = isPrepaidDiscountEligible
+                                    ? Math.max(
+                                        0,
+                                        plan.ratePerNight -
+                                          Math.round(
+                                            (plan.ratePerNight * prepaidDiscountPercent) / 100
+                                          )
+                                      )
+                                    : plan.ratePerNight;
+                                  return (
+                                    <button
+                                      key={plan.planKey}
+                                      type="button"
+                                      disabled={!isAvailable}
+                                      onClick={() => {
+                                        setSelectedPlanByCategory((prev) => ({
+                                          ...prev,
+                                          [result.categoryId]: plan.planKey,
+                                        }));
+                                        if (selectedResult?.categoryId === result.categoryId) {
+                                          setSelectedResult({
+                                            ...baseResult,
+                                            ratePerNight: plan.ratePerNight,
+                                            regularRatePerNight: plan.regularRatePerNight,
+                                            subtotal: plan.subtotal,
+                                            tax: plan.tax,
+                                            total: plan.total,
+                                            gstRate: plan.gstRate,
+                                            yanoljaRoomTypeUnkid:
+                                              plan.roomTypeUnkid || baseResult.yanoljaRoomTypeUnkid,
+                                            yanoljaRoomRateUnkid:
+                                              plan.roomRateUnkid || baseResult.yanoljaRoomRateUnkid,
+                                            yanoljaOfferTitle: plan.offerTitle,
+                                            yanoljaSpecialDiscount: plan.specialDiscount,
+                                            yanoljaCancellationPolicy: plan.cancellationPolicy,
+                                            yanoljaIsNonRefundable: plan.isNonRefundable,
+                                            yanoljaMealPlan: plan.mealPlan,
+                                            selectedMealPlanLabel: plan.shortLabel,
+                                          });
+                                        }
+                                      }}
+                                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                                        isPlanActive
+                                          ? 'border-amber-700 bg-amber-100/80 text-amber-950 shadow-2xs'
+                                          : 'border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-400'
+                                      }`}
+                                    >
+                                      <span>{plan.label}</span>
+                                      <span className="font-mono font-bold text-emerald-800">
+                                        {formatINR(planDisplayRate)}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
                           {result.category.description && (
                             <p className="text-xs text-stone-600 line-clamp-1 pt-1">
                               {result.category.description}
@@ -958,26 +1101,53 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
 
                         <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
                           <div className="text-right">
-                            {((cardInauguralInfo.isInauguralActive && cardRegularPrice > result.ratePerNight) ||
-                              cardHasYanoljaOffer) && (
-                              <div className="flex items-center justify-end gap-1.5 mb-0.5">
-                                <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9px] font-extrabold uppercase rounded">
-                                  {cardOfferBadge}
-                                </span>
-                                {cardRegularPrice > result.ratePerNight && (
-                                  <span className="text-xs text-stone-400 line-through font-serif">
-                                    {formatINR(cardRegularPrice)}
+                            {showCardPrepaidCut ? (
+                              <>
+                                <div className="flex items-center justify-end gap-1.5 mb-0.5">
+                                  <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9px] font-extrabold uppercase rounded">
+                                    {prepaidDiscountPercent}% Off Online Pay
                                   </span>
+                                  <span className="text-xs text-stone-400 line-through font-sans tabular-nums font-normal">
+                                    {formatINR(result.ratePerNight)}
+                                  </span>
+                                </div>
+                                <div className="text-lg font-bold text-emerald-800 font-sans tabular-nums">
+                                  {formatINR(cardPrepaidPerNight)}
+                                  <span className="text-xs font-normal text-stone-500"> / night</span>
+                                </div>
+                                <div className="text-[11px] text-emerald-800 font-medium font-sans tabular-nums">
+                                  Online Total: {formatINR(cardPrepaidTotal)} (incl. {cardPrepaidGstRate}% GST)
+                                </div>
+                                {paymentMode === 'both' && (
+                                  <div className="text-[10px] text-stone-500 font-sans tabular-nums">
+                                    Pay at Hotel: {formatINR(result.ratePerNight)}/night
+                                  </div>
                                 )}
-                              </div>
+                              </>
+                            ) : (
+                              <>
+                                {((cardInauguralInfo.isInauguralActive && cardRegularPrice > result.ratePerNight) ||
+                                  cardHasYanoljaOffer) && (
+                                  <div className="flex items-center justify-end gap-1.5 mb-0.5">
+                                    <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9px] font-extrabold uppercase rounded">
+                                      {cardOfferBadge}
+                                    </span>
+                                    {cardRegularPrice > result.ratePerNight && (
+                                      <span className="text-xs text-stone-400 line-through font-sans tabular-nums font-normal">
+                                        {formatINR(cardRegularPrice)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                <div className="text-lg font-bold text-stone-900 font-sans tabular-nums">
+                                  {formatINR(result.ratePerNight)}
+                                  <span className="text-xs font-normal text-stone-500"> / night</span>
+                                </div>
+                                <div className="text-[11px] text-stone-500 font-sans tabular-nums">
+                                  Total: {formatINR(result.total)} (incl. {result.gstRate ?? 5}% GST)
+                                </div>
+                              </>
                             )}
-                            <div className="text-lg font-bold text-stone-900 font-serif">
-                              {formatINR(result.ratePerNight)}
-                              <span className="text-xs font-normal text-stone-500"> / night</span>
-                            </div>
-                            <div className="text-[11px] text-stone-500">
-                              Total: {formatINR(result.total)} (incl. {result.gstRate ?? 5}% GST)
-                            </div>
                           </div>
 
                           <button
@@ -1017,8 +1187,15 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
             {/* Room Summary Header */}
             <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-center justify-between">
               <div>
-                <span className="font-bold text-amber-950">{selectedResult?.category.name}</span> &bull;{' '}
-                {nights} {nights === 1 ? 'Night' : 'Nights'} ({formatDate(checkIn)} to {formatDate(checkOut)}) &bull;{' '}
+                <span className="font-bold text-amber-950">
+                  {selectedResult?.category.name}
+                  {selectedResult?.mealPlanOptions &&
+                  selectedResult.mealPlanOptions.length > 1 &&
+                  selectedResult?.selectedMealPlanLabel
+                    ? ` • ${selectedResult.selectedMealPlanLabel}`
+                    : ''}
+                </span>{' '}
+                &bull; {nights} {nights === 1 ? 'Night' : 'Nights'} ({formatDate(checkIn)} to {formatDate(checkOut)}) &bull;{' '}
                 <span className="font-semibold text-stone-900">{formatINR(grandTotal)}</span>
               </div>
               <button
@@ -1235,8 +1412,15 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
           <div className="space-y-4">
             <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-center justify-between">
               <div>
-                <span className="font-semibold">{selectedResult?.category.name}</span> &bull;{' '}
-                {nights} {nights === 1 ? 'Night' : 'Nights'} ({formatDate(checkIn)} to {formatDate(checkOut)})
+                <span className="font-semibold">
+                  {selectedResult?.category.name}
+                  {selectedResult?.mealPlanOptions &&
+                  selectedResult.mealPlanOptions.length > 1 &&
+                  selectedResult?.selectedMealPlanLabel
+                    ? ` • ${selectedResult.selectedMealPlanLabel}`
+                    : ''}
+                </span>{' '}
+                &bull; {nights} {nights === 1 ? 'Night' : 'Nights'} ({formatDate(checkIn)} to {formatDate(checkOut)})
               </div>
               <button
                 type="button"
@@ -1420,6 +1604,9 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                 <div>
                   <h4 className="font-serif font-bold text-base text-stone-900">
                     {selectedResult?.category.name}
+                    {selectedResult?.selectedMealPlanLabel
+                      ? ` • ${selectedResult.selectedMealPlanLabel}`
+                      : ''}
                   </h4>
                   <p className="text-xs text-stone-500 mt-0.5">
                     {formatDate(checkIn)} to {formatDate(checkOut)} &bull; {nights} {nights === 1 ? 'Night' : 'Nights'} &bull;{' '}
@@ -1539,9 +1726,9 @@ export const BookingFlowModal: React.FC<BookingFlowModalProps> = ({
                   <span>Taxes ({activeGstRate}% GST)</span>
                   <span>{formatINR(taxAmount)}</span>
                 </div>
-                <div className="flex justify-between text-base font-bold text-stone-900 pt-2 border-t border-stone-200 font-serif">
-                  <span>Total Amount Due</span>
-                  <span>{formatINR(grandTotal)}</span>
+                <div className="flex justify-between text-base font-bold text-stone-900 pt-2 border-t border-stone-200">
+                  <span className="font-serif">Total Amount Due</span>
+                  <span className="font-sans tabular-nums font-extrabold">{formatINR(grandTotal)}</span>
                 </div>
               </div>
             </div>
