@@ -65,6 +65,8 @@ export const InsightArticlePage: React.FC<InsightArticlePageProps> = ({
         setMeta('meta[property="og:title"]', pageTitle);
         setMeta('meta[property="og:description"]', found.excerpt);
         setMeta('meta[property="og:url"]', canonicalUrl);
+        setMeta('meta[name="twitter:title"]', pageTitle);
+        setMeta('meta[name="twitter:description"]', found.excerpt);
         const canonicalEl = document.querySelector('link[rel="canonical"]');
         if (canonicalEl) canonicalEl.setAttribute('href', canonicalUrl);
       }
@@ -224,7 +226,14 @@ export const InsightArticlePage: React.FC<InsightArticlePageProps> = ({
                 }
                 width={1000}
                 height={600}
+                referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  if (!target.src.endsWith('/assets/hero-hotel-mobile.webp')) {
+                    target.src = '/assets/hero-hotel-mobile.webp';
+                  }
+                }}
               />
               <span className="absolute top-4 left-4 px-3.5 py-1 rounded-full bg-stone-900/90 text-amber-300 text-xs font-bold uppercase tracking-wider">
                 {article.category}
@@ -248,7 +257,7 @@ export const InsightArticlePage: React.FC<InsightArticlePageProps> = ({
                 {article.title}
               </h1>
 
-              <p className="text-base text-stone-700 font-medium leading-relaxed border-l-4 border-amber-700 pl-4 bg-amber-50/50 py-2 rounded-r-lg">
+              <p className="text-base text-stone-700 font-medium leading-relaxed border border-amber-200/80 bg-amber-50/50 p-4 rounded-xl">
                 {article.excerpt}
               </p>
 

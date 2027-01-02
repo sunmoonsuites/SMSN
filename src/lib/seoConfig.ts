@@ -518,6 +518,241 @@ export const DEDICATED_LANDING_PAGES: Record<string, SeoPageConfig> = {
       },
     ],
   },
+
+  '/corporate-hotel-in-noida': {
+    path: '/corporate-hotel-in-noida',
+    title: 'Corporate & Business Hotel in Noida with GST Billing | Sun Moon Suites',
+    description:
+      'Book corporate hotel rooms in Sector 117 Noida at Sun Moon Suites. Free high-speed Wi-Fi, 100% power backup, ergonomic work desks, EP/CP/MAP/AP meal plans & GST tax invoices.',
+    canonical: `${BASE_SITE_URL}/corporate-hotel-in-noida`,
+    h1: 'Corporate & Business Hotel in Noida – Sun Moon Suites Sector 117',
+    primaryKeyword: 'Corporate Hotel in Noida',
+    secondaryKeywords: [
+      'Business Hotel in Noida',
+      'Hotel with GST Invoice in Noida',
+      'Corporate Stay in Sector 117 Noida',
+      'Long Stay Hotel in Noida',
+      'Hotel Near Sector 62 Noida',
+      'Hotel Near Sector 126 Noida Expressway',
+      'Hotel Near Sector 142 Noida',
+    ],
+    badge: 'Corporate Stays • Official GST Tax Invoice • Sector 117 Noida',
+    intro:
+      'Designed for visiting executives, project teams, consultants, and corporate travelers working across Noida and Delhi NCR. Sun Moon Suites at GT-20, Sector 117, Noida delivers quiet work-ready rooms, high-speed fiber Wi-Fi, 100% DG power backup, flexible meal plans (EP/CP/MAP/AP), and official GST-compliant billing.',
+    highlights: [
+      '100% GST Tax Invoice Ready for Company Reimbursements',
+      'Ergonomic Work Desk, Dual-Band Fiber Wi-Fi & 100% Power Backup',
+      'Instant Prepaid Online Discount & Direct Zero-Commission Billing',
+    ],
+    sections: [
+      {
+        h2: 'Built for Productive Business Travel & Extended Corporate Stays',
+        h3: 'Reliable Internet, Quiet Rooms & Flexible Meal Plans',
+        paragraphs: [
+          'Corporate travelers need consistency—fast check-in, uninterrupted Wi-Fi for video meetings, clean linen, and proper GST invoices without chasing customer support. At Sun Moon Suites in Sector 117, every room is equipped with an ergonomic study/work desk, high-speed wireless internet, climate-controlled air conditioning, and an electric tea/coffee maker.',
+          'Depending on your stay dates, business guests can select Room Only (EP), Breakfast Included (CP), Half Board Breakfast + Dinner (MAP), or Full Board All Meals (AP) directly on our booking engine with transparent live tariffs.',
+        ],
+        bullets: [
+          'Official B2B / GST tax invoice provided cleanly at checkout.',
+          '100% automatic diesel generator backup so laptops, AC, and elevators stay live 24x7.',
+          '5 minutes from Sector 76 Aqua Line Metro and 7 minutes from Sector 51 Blue Line interchange.',
+          'Special multi-room and long-stay corporate tariff support via +91 8586868442.',
+        ],
+      },
+      {
+        h2: 'Seamless Access to Noida IT Parks & Commercial Hubs',
+        h3: 'Connected to Sector 62, Sector 126, Sector 135, Sector 142 & Spectrum Mall',
+        paragraphs: [
+          'Staying in Central Noida at Sector 117 keeps your daily commute balanced across both ends of the city. Reach commercial offices at Spectrum Metro Mall (Sector 75) in 5 minutes, Sector 62 / Sector 63 corporate hubs in 12–15 minutes, and Noida Expressway IT corridors (Sectors 126, 132, 135, 142) swiftly by cab or Aqua Line Metro.',
+        ],
+      },
+    ],
+    nearbyPlaces: [
+      {
+        name: 'Spectrum Metro Mall Commercial Hub (Sector 75)',
+        distance: 'Approx. 2.5 km',
+        travelTime: '5–6 mins drive',
+        purpose: 'Corporate offices, coworking centers, cafés, and business dining.',
+      },
+      {
+        name: 'Sector 76 Aqua Line & Sector 51 Blue Line Metro',
+        distance: '2.2 km – 3.5 km',
+        travelTime: '5–8 mins drive',
+        purpose: 'Direct metro commute to Sector 62, Sector 142, Greater Noida & New Delhi.',
+      },
+      {
+        name: 'Noida Expressway IT Corridors (Sectors 126–142)',
+        distance: '10–14 km',
+        travelTime: '18–22 mins drive',
+        purpose: 'Easy road & metro access for consulting teams and corporate visitors.',
+      },
+    ],
+    faqs: [
+      {
+        question: 'Does Sun Moon Suites provide GST invoices with company GSTIN for corporate stays?',
+        answer:
+          'Yes, you can enter your Company Name and 15-digit GSTIN right during online checkout or at reception to receive an official GST-compliant tax invoice.',
+      },
+      {
+        question: 'Is Wi-Fi and power backup reliable for remote work and video calls?',
+        answer:
+          'Yes, Sun Moon Suites provides complimentary high-speed dual-band Wi-Fi across all 30 rooms along with 100% DG power backup.',
+      },
+      {
+        question: 'Are corporate long-stay or multi-room team bookings available?',
+        answer:
+          'Yes, corporate teams and long-stay guests can book directly on our website or contact our reservations desk at +91 8586868442 for customized multi-room arrangements.',
+      },
+    ],
+  },
+
+  '/hotel-near-india-expo-mart-greater-noida': {
+    path: '/hotel-near-india-expo-mart-greater-noida',
+    title: 'Hotel Near India Expo Mart Greater Noida | Direct Aqua Line Stay',
+    description:
+      'Attending exhibitions at India Expo Centre & Mart Greater Noida? Stay in peaceful Sector 117 Noida at Sun Moon Suites — 5 mins from Sector 76 Aqua Line Metro & affordable direct tariffs.',
+    canonical: `${BASE_SITE_URL}/hotel-near-india-expo-mart-greater-noida`,
+    h1: 'Hotel Near India Expo Mart Greater Noida – Sun Moon Suites Sector 117',
+    primaryKeyword: 'Hotel Near India Expo Mart Greater Noida',
+    secondaryKeywords: [
+      'Hotels Near India Expo Centre and Mart',
+      'Stay Near Expo Mart Greater Noida',
+      'Hotel Near Knowledge Park 2 Metro',
+      'Auto Expo Hotel Stay Noida',
+      'Exhibition Hotel Stay in Noida',
+      'Hotel Near Noida Expressway',
+    ],
+    badge: 'Direct Aqua Line Metro Link to Expo Mart • Sector 117 Noida',
+    intro:
+      'During major trade fairs, exhibitions, and conferences at India Expo Centre & Mart (Knowledge Park II, Greater Noida), hotels right outside the venue often surge sharply in price. Sun Moon Suites at GT-20, Sector 117, Noida gives exhibitors and visitors a calm, upscale 30-room stay just 5 minutes from Sector 76 Aqua Line Metro with direct rail access straight to Expo Mart.',
+    highlights: [
+      'Direct Aqua Line Metro Route from Sector 76 to Knowledge Park II (Expo Mart)',
+      'Fair Direct Tariffs Without Exhibition Price Spikes + Prepaid Online Savings',
+      '30 Rooms with Work Desks, GST Billing, Free Parking & 24x7 Reception',
+    ],
+    sections: [
+      {
+        h2: 'Smart Exhibition & Trade Fair Stay in Central Noida',
+        h3: 'Avoid Traffic & Surge Pricing with Direct Aqua Line Metro Access',
+        paragraphs: [
+          'Sector 76 Metro Station on the Noida-Greater Noida Aqua Line is just 2.2 km (5 minutes) from Sun Moon Suites. Exhibitors, speakers, and delegates can board the Aqua Line directly to Knowledge Park II Metro Station—right beside India Expo Centre & Mart—skipping road congestion and parking queues.',
+          'At the end of a long exhibition day, return to Central Noida where Spectrum Metro Mall, restaurants, pharmacies, and Delhi Blue Line Metro connectivity are all within 5 to 7 minutes of your hotel.',
+        ],
+        bullets: [
+          'Comfortable Standard, Deluxe, Super Deluxe & Suite rooms for solo visitors or exhibitor teams.',
+          'Complimentary high-speed Wi-Fi and 100% power backup for preparing evening presentations.',
+          'Free CCTV-monitored on-site parking if arriving by personal or commercial car.',
+          'Official GST tax invoices for trade fair and corporate travel expense claims.',
+        ],
+      },
+    ],
+    nearbyPlaces: [
+      {
+        name: 'Sector 76 Metro Station (Aqua Line to Expo Mart)',
+        distance: 'Approx. 2.2 km',
+        travelTime: '5 mins drive',
+        purpose: 'Direct Aqua Line train toward Knowledge Park II / India Expo Mart.',
+      },
+      {
+        name: 'India Expo Centre & Mart, Greater Noida',
+        distance: 'Direct Aqua Line / Expressway link',
+        travelTime: '25–30 mins transit',
+        purpose: 'Major exhibitions, trade expos, conferences, and B2B conventions.',
+      },
+      {
+        name: 'Spectrum Metro Mall (Sector 75 Noida)',
+        distance: 'Approx. 2.5 km',
+        travelTime: '5–6 mins drive',
+        purpose: 'Evening dining, coffee shops, supermarkets, and ATMs.',
+      },
+    ],
+    faqs: [
+      {
+        question: 'How do exhibitors travel from Sun Moon Suites to India Expo Mart Greater Noida?',
+        answer:
+          'You can take a 5-minute cab or e-rickshaw to Sector 76 Metro Station and travel directly on the Aqua Line to Knowledge Park II Metro Station right at India Expo Mart, or drive smoothly via the Noida-Greater Noida Expressway.',
+      },
+      {
+        question: 'Can we book multiple rooms for an exhibitor team with GST billing?',
+        answer:
+          'Yes, our 30-room boutique property accommodates individual delegates and multi-room exhibitor teams with official GST tax invoices.',
+      },
+    ],
+  },
+
+  '/banquet-hall-in-sector-117-noida': {
+    path: '/banquet-hall-in-sector-117-noida',
+    title: 'Banquet Hall & Group Stay in Sector 117 Noida | Sun Moon Suites',
+    description:
+      'Host birthday parties, kitty parties, ring ceremonies & corporate meetings for up to 50 guests at Sun Moon Suites Ground Floor Banquet Hall in Sector 117 Noida with 30 rooms above.',
+    canonical: `${BASE_SITE_URL}/banquet-hall-in-sector-117-noida`,
+    h1: 'Banquet Hall & Group Stay in Sector 117 Noida – Sun Moon Suites',
+    primaryKeyword: 'Banquet Hall in Sector 117 Noida',
+    secondaryKeywords: [
+      'Small Banquet Hall in Noida',
+      'Birthday Party Venue in Sector 117 Noida',
+      'Kitty Party Hall in Noida',
+      'Corporate Meeting Hall in Noida',
+      'Banquet with Rooms in Noida',
+      'Roka & Ring Ceremony Venue Noida',
+    ],
+    badge: 'Up to 50 Guests • Ground Floor Banquet + 30 AC Rooms',
+    intro:
+      'Planning an intimate birthday celebration, kitty party, roka ceremony, family get-together, or corporate training workshop in Central Noida? Sun Moon Suites at GT-20, Sector 117, Noida combines a well-appointed Ground Floor Banquet Hall (for up to 50 guests) with 30 air-conditioned rooms upstairs connected by elevator.',
+    highlights: [
+      'Elegant Ground Floor Banquet Space for Up to 50 Guests',
+      '30 AC Rooms Across 3 Lift-Connected Floors for Outstation Guests',
+      '100% Power Backup, Tailored Catering Support & Free On-Site Parking',
+    ],
+    sections: [
+      {
+        h2: 'Intimate Celebrations & Corporate Meetings Under One Roof',
+        h3: 'Ideal for Kitty Parties, Birthdays, Family Functions & Conferences',
+        paragraphs: [
+          'Large convention lawns are often oversized and expensive for gatherings of 20 to 50 people. Our ground-floor banquet hall at Sun Moon Suites in Sector 117 Noida is purposefully proportioned for warm, private events where guests enjoy attentive hospitality, comfortable seating, climate-controlled ambiance, and tailored catering options.',
+          'For outstation relatives or out-of-town corporate attendees, having 30 boutique rooms directly above the banquet venue eliminates all late-night travel hassle.',
+        ],
+        bullets: [
+          'Ground-floor step-free entry plus passenger lift access to all 3 guest room floors.',
+          'Tailored menu and catering coordination for birthdays, kitty parties, and workshops.',
+          'Uninterrupted 100% diesel generator power backup for lighting, audio, and air conditioning.',
+          'Dedicated on-site guest parking and 24x7 front desk coordination.',
+        ],
+      },
+    ],
+    nearbyPlaces: [
+      {
+        name: 'Tivoli Lotus Court Banquet (Sector 117)',
+        distance: 'Approx. 0.8 km',
+        travelTime: '2–3 mins drive',
+        purpose: 'Nearby grand wedding venue for guests staying at Sun Moon Suites.',
+      },
+      {
+        name: 'Sector 76 Metro Station (Aqua Line)',
+        distance: 'Approx. 2.2 km',
+        travelTime: '5 mins drive',
+        purpose: 'Convenient transit for invited guests arriving across Noida & NCR.',
+      },
+      {
+        name: 'Spectrum Metro Mall (Sector 75)',
+        distance: 'Approx. 2.5 km',
+        travelTime: '5–6 mins drive',
+        purpose: 'Nearby gifting, salons, and Central Noida landmark.',
+      },
+    ],
+    faqs: [
+      {
+        question: 'What is the guest capacity of the Sun Moon Suites Banquet Hall in Sector 117 Noida?',
+        answer:
+          'Our ground floor banquet hall comfortably hosts intimate gatherings, birthday parties, kitty parties, family ceremonies, and corporate meetings for up to 50 guests.',
+      },
+      {
+        question: 'Can we book both the banquet hall and guest rooms together?',
+        answer:
+          'Yes, you can combine our ground-floor banquet hall with rooms across our 30-room property for outstation relatives or corporate attendees.',
+      },
+    ],
+  },
 };
 
 export function applyRouteSeoToDocument(pathname: string): void {
@@ -569,6 +804,61 @@ export function applyRouteSeoToDocument(pathname: string): void {
   if (canonicalEl) {
     canonicalEl.setAttribute('href', meta.canonical);
   }
+
+  // Dynamic per-route WebPage & BreadcrumbList JSON-LD for search crawlers
+  const routeSchemaId = 'sunmoon-route-jsonld';
+  let routeScript = document.getElementById(routeSchemaId) as HTMLScriptElement | null;
+  if (!routeScript) {
+    routeScript = document.createElement('script');
+    routeScript.id = routeSchemaId;
+    routeScript.type = 'application/ld+json';
+    document.head.appendChild(routeScript);
+  }
+
+  const routeBreadcrumbItems =
+    normalized === '/'
+      ? [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: 'Sun Moon Suites Home',
+            item: `${BASE_SITE_URL}/`,
+          },
+        ]
+      : [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: 'Sun Moon Suites Home',
+            item: `${BASE_SITE_URL}/`,
+          },
+          {
+            '@type': 'ListItem',
+            position: 2,
+            name: landing?.primaryKeyword || routeMeta.primaryKeyword || meta.title,
+            item: meta.canonical,
+          },
+        ];
+
+  routeScript.textContent = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'WebPage',
+        '@id': `${meta.canonical}#webpage`,
+        url: meta.canonical,
+        name: meta.title,
+        description: meta.description,
+        isPartOf: { '@id': `${BASE_SITE_URL}/#website` },
+        about: { '@id': `${BASE_SITE_URL}/#hotel` },
+        inLanguage: 'en-IN',
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: routeBreadcrumbItems,
+      },
+    ],
+  }).replace(/</g, '\\u003c');
 }
 
 export interface DynamicRoomSchemaItem {
@@ -605,9 +895,20 @@ export function syncDynamicRoomOffersSchema(rooms: DynamicRoomSchemaItem[]): voi
     '@id': `${BASE_SITE_URL}/#hotel`,
     name: 'Sun Moon Suites',
     url: `${BASE_SITE_URL}/`,
+    telephone: '+918586868442',
     numberOfRooms: 30,
     checkinTime: '14:00',
     checkoutTime: '11:00',
+    currenciesAccepted: 'INR',
+    paymentAccepted: 'Cash, Credit Card, Debit Card, UPI, NetBanking, Razorpay',
+    address: {
+      '@type': 'PostalAddress',
+      streetAddress: 'GT-20, Sector 117',
+      addressLocality: 'Noida',
+      addressRegion: 'Uttar Pradesh',
+      postalCode: '201316',
+      addressCountry: 'IN',
+    },
     geo: {
       '@type': 'GeoCoordinates',
       latitude: 28.5724,

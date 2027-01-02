@@ -30,9 +30,9 @@ Before booking a hotel room near Medanta Hospital Noida, check for practical con
 ## 3. Pharmacies, Dining & Metro Transit Nearby
 From Sun Moon Suites in Sector 117 Noida, Sector 76 Aqua Line Metro Station and Spectrum Metro Mall (Sector 75) are just 5 minutes away, giving families easy access to pharmacies, ATMs, daily essentials, and hygienic dining options.`,
     cover_image:
-      'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=1000&q=80',
+      '/assets/mirrored/hotel---lobby-sun-moon-suites-reception-lobb-muxpiqfv.webp',
     image_alt:
-      'Peaceful guest lounge and reception at Sun Moon Suites hotel in Sector 117 Noida near Medanta Hospital',
+      'Peaceful reception lobby and guest lounge at Sun Moon Suites hotel in Sector 117 Noida near Medanta Hospital',
     author: 'Sun Moon Suites Editorial Desk',
     read_time: '4 min read',
     tags: ['Medanta Hospital Noida', 'Sector 117 Noida', 'Family Stay Noida', 'Travel Tips'],
@@ -64,7 +64,7 @@ With 30 air-conditioned rooms spread across three floors—including Deluxe Room
 ## 3. Direct Group Booking Advantages
 Booking room blocks directly with Sun Moon Suites in Sector 117 Noida saves third-party OTA commissions, simplifies guest check-in coordination, and provides complimentary on-site parking for family vehicles.`,
     cover_image:
-      'https://images.unsplash.com/photo-1519167758481-83f550bb49b3?auto=format&fit=crop&w=1000&q=80',
+      '/assets/mirrored/banquet-banquet-hall-muxpexo9.webp',
     image_alt:
       'Banquet and wedding event setup at Sun Moon Suites hotel in Sector 117 Noida near Tivoli Lotus Court',
     author: 'Sun Moon Suites Events Team',
@@ -97,7 +97,7 @@ Located just 5 minutes from Sun Moon Suites, Spectrum Metro Mall in Sector 75 is
 ## 3. Work-Ready Boutique Rooms at Sun Moon Suites
 After a busy workday in Noida, corporate guests return to quiet, air-conditioned rooms equipped with free high-speed fiber Wi-Fi, ergonomic work desks, tea/coffee makers, and GST-compliant tax invoicing for seamless company reimbursement.`,
     cover_image:
-      'https://images.unsplash.com/photo-1618773928121-c32242e63f39?auto=format&fit=crop&w=1000&q=80',
+      '/assets/mirrored/suite-room-work-desk-and-tv-area---wall-m-muxpjeyw.webp',
     image_alt:
       'Executive hotel room with work desk at Sun Moon Suites in Sector 117 Noida near Sector 76 Metro',
     author: 'Sun Moon Suites Editorial Desk',
@@ -233,11 +233,27 @@ async function readInsightsFromHotelSettingsBackup(
   return null;
 }
 
+const DEFAULT_COVER_BY_SLUG: Record<string, string> = Object.fromEntries(
+  DEFAULT_INSIGHT_ARTICLES.map((a) => [a.slug, a.cover_image])
+);
+
+function normalizeInsightMedia(items: InsightArticle[]): InsightArticle[] {
+  return items.map((item) => {
+    if (
+      item.cover_image?.includes('images.unsplash.com') &&
+      DEFAULT_COVER_BY_SLUG[item.slug]
+    ) {
+      return { ...item, cover_image: DEFAULT_COVER_BY_SLUG[item.slug] };
+    }
+    return item;
+  });
+}
+
 export async function getInsightArticles(
   hotelId: string = 'default-hotel-id',
   onlyPublished: boolean = false
 ): Promise<InsightArticle[]> {
-  const localItems = getLocalInsights();
+  const localItems = normalizeInsightMedia(getLocalInsights());
   const supabase = getSupabase();
 
   if (supabase) {
@@ -284,12 +300,13 @@ export async function getInsightArticles(
               if (sbSeeded) seeded = sbSeeded as InsightArticle[];
             }
             if (seeded && seeded.length > 0) {
-              saveLocalInsights(seeded);
-              return onlyPublished ? seeded.filter((a) => a.is_published) : seeded;
+              const normalized = normalizeInsightMedia(seeded);
+              saveLocalInsights(normalized);
+              return onlyPublished ? normalized.filter((a) => a.is_published) : normalized;
             }
           } else if (data.length > 0) {
-            saveLocalInsights(data as InsightArticle[]);
-            const list = data as InsightArticle[];
+            const list = normalizeInsightMedia(data as InsightArticle[]);
+            saveLocalInsights(list);
             return onlyPublished ? list.filter((a) => a.is_published) : list;
           }
         }
@@ -297,8 +314,9 @@ export async function getInsightArticles(
         // 2. Fallback to Supabase hotel_settings JSONB mirror if public.insights table isn't created yet
         const backupList = await readInsightsFromHotelSettingsBackup(resolvedHotelId);
         if (backupList && backupList.length > 0) {
-          saveLocalInsights(backupList);
-          return onlyPublished ? backupList.filter((a) => a.is_published) : backupList;
+          const normalizedBackup = normalizeInsightMedia(backupList);
+          saveLocalInsights(normalizedBackup);
+          return onlyPublished ? normalizedBackup.filter((a) => a.is_published) : normalizedBackup;
         } else {
           // Seed initial articles into hotel_settings backup so cloud state is initialized
           await syncInsightsToHotelSettingsBackup(resolvedHotelId, localItems);

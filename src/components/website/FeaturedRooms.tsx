@@ -491,6 +491,36 @@ export const FeaturedRooms: React.FC<FeaturedRoomsProps> = ({
             })}
           </div>
         )}
+
+        {/* Direct Booking Advantages Strip */}
+        <div className="max-w-5xl mx-auto mt-12 pt-10 border-t border-stone-200/90">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div className="bg-white rounded-xl border border-stone-200 p-4 space-y-1.5">
+              <p className="text-xs font-bold text-amber-800 tracking-wide">01. Direct Zero-Fee Tariff</p>
+              <p className="text-xs text-stone-600 leading-relaxed">
+                Reserve directly on sunmoonhotels.com with live inventory sync and no third-party OTA convenience charges.
+              </p>
+            </div>
+            <div className="bg-white rounded-xl border border-stone-200 p-4 space-y-1.5">
+              <p className="text-xs font-bold text-amber-800 tracking-wide">02. Flexible Meal Plans</p>
+              <p className="text-xs text-stone-600 leading-relaxed">
+                Choose Room Only (EP), With Breakfast (CP), Breakfast + Dinner (MAP), or All Meals (AP) per stay dates.
+              </p>
+            </div>
+            <div className="bg-white rounded-xl border border-stone-200 p-4 space-y-1.5">
+              <p className="text-xs font-bold text-amber-800 tracking-wide">03. Official GST Invoices</p>
+              <p className="text-xs text-stone-600 leading-relaxed">
+                Enter your company GSTIN at checkout or reception for compliant business travel tax invoicing.
+              </p>
+            </div>
+            <div className="bg-white rounded-xl border border-stone-200 p-4 space-y-1.5">
+              <p className="text-xs font-bold text-amber-800 tracking-wide">04. 24x7 Reception Desk</p>
+              <p className="text-xs text-stone-600 leading-relaxed">
+                Round-the-clock support at +91 8586868442 with elevator access across all 3 floors and free parking.
+              </p>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Room-Specific Photo Gallery Modal (Shows ONLY the clicked Room Category's photos) */}

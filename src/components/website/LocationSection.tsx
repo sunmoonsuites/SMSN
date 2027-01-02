@@ -180,58 +180,110 @@ export const LocationSection: React.FC<LocationSectionProps> = ({ hotel }) => {
           </div>
         </div>
 
-        {/* Local SEO Neighbourhood & Proximity Coverage Block (Visually Hidden, Present in DOM for SEO) */}
-        <div className="sr-only">
-          <h3 className="font-serif font-bold text-sm text-stone-900">
-            Preferred Boutique Hotel Near Central Noida Sectors, Hospitals &amp; Wedding Venues
-          </h3>
-          <p className="text-xs text-stone-600 leading-relaxed">
-            Conveniently located at <strong>{address}, {city} ({pincode})</strong>, <strong>{hotelName}</strong> is a preferred boutique stay for guests searching for a{' '}
-            <Link to="/hotel-in-sector-117-noida" className="text-amber-900 underline hover:text-amber-700 font-semibold">
-              hotel in Sector 117 Noida
-            </Link>
-            , accommodation near{' '}
-            <Link to="/hotel-near-medanta-hospital-noida" className="text-amber-900 underline hover:text-amber-700 font-semibold">
-              Medanta Hospital Noida
-            </Link>
-            , wedding guest rooms near{' '}
-            <Link to="/hotel-near-tivoli-lotus-court-noida" className="text-amber-900 underline hover:text-amber-700 font-semibold">
-              Tivoli Lotus Court Banquet Sector 117
-            </Link>
-            , and rooms near{' '}
-            <Link to="/hotel-near-sector-76-metro-noida" className="text-amber-900 underline hover:text-amber-700 font-semibold">
-              Sector 76 Metro Station &amp; Spectrum Metro Mall Sector 75
-            </Link>
-            . We welcome families, patient attendants, wedding guests, and corporate travelers visiting{' '}
-            <strong>
-              Sector 117, Sector 116, Sector 115, Sector 118, Sector 119, Sector 120, Sector 121, Sector 122,
-              Sector 74, Sector 75, Sector 76, Sector 77, Sector 78, Sector 50, and Sector 51 in Noida
-            </strong>.
-          </p>
-          <div className="flex flex-wrap gap-2 pt-1 text-xs">
+        {/* Local Noida Stay & Neighborhood Guides (Visible & Crawlable Internal Linking Hub) */}
+        <div className="mt-14 pt-10 border-t border-stone-200 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-xs uppercase tracking-widest text-amber-800 font-bold">
+                Central Noida Area Guides
+              </p>
+              <h3 className="font-serif text-xl sm:text-2xl font-bold text-stone-900">
+                Explore {hotelName} Near Key Noida Destinations
+              </h3>
+            </div>
+            <p className="text-xs text-stone-600 max-w-md">
+              Serving Sectors 115–122, Sectors 74–78, Sectors 50–51, Noida Expressway IT corridors, and Greater Noida Expo Mart.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
             <Link
               to="/hotel-in-sector-117-noida"
-              className="px-3 py-1.5 bg-white hover:bg-amber-50 border border-stone-200 rounded-lg text-stone-800 font-medium transition-colors"
+              className="p-4 bg-stone-50 hover:bg-amber-50/70 border border-stone-200 hover:border-amber-600 rounded-xl transition-colors space-y-1"
             >
-              Sector 117 Noida Hotel Guide
+              <span className="font-serif font-bold text-sm text-stone-900 block">
+                Hotel in Sector 117 Noida
+              </span>
+              <span className="text-stone-600 block">
+                30 AC rooms with elevator, Wi-Fi &amp; free parking
+              </span>
             </Link>
             <Link
               to="/hotel-near-medanta-hospital-noida"
-              className="px-3 py-1.5 bg-white hover:bg-amber-50 border border-stone-200 rounded-lg text-stone-800 font-medium transition-colors"
+              className="p-4 bg-stone-50 hover:bg-amber-50/70 border border-stone-200 hover:border-amber-600 rounded-xl transition-colors space-y-1"
             >
-              Stay Near Medanta Hospital Noida
+              <span className="font-serif font-bold text-sm text-stone-900 block">
+                Near Medanta Hospital Noida
+              </span>
+              <span className="text-stone-600 block">
+                Peaceful lift-connected stay for families &amp; attendants
+              </span>
             </Link>
             <Link
               to="/hotel-near-tivoli-lotus-court-noida"
-              className="px-3 py-1.5 bg-white hover:bg-amber-50 border border-stone-200 rounded-lg text-stone-800 font-medium transition-colors"
+              className="p-4 bg-stone-50 hover:bg-amber-50/70 border border-stone-200 hover:border-amber-600 rounded-xl transition-colors space-y-1"
             >
-              Rooms Near Tivoli Lotus Court
+              <span className="font-serif font-bold text-sm text-stone-900 block">
+                Near Tivoli Lotus Court
+              </span>
+              <span className="text-stone-600 block">
+                2 mins away · 30-room wedding guest blocks
+              </span>
             </Link>
             <Link
               to="/hotel-near-sector-76-metro-noida"
-              className="px-3 py-1.5 bg-white hover:bg-amber-50 border border-stone-200 rounded-lg text-stone-800 font-medium transition-colors"
+              className="p-4 bg-stone-50 hover:bg-amber-50/70 border border-stone-200 hover:border-amber-600 rounded-xl transition-colors space-y-1"
             >
-              Hotel Near Sector 76 Metro &amp; Spectrum Mall
+              <span className="font-serif font-bold text-sm text-stone-900 block">
+                Near Sector 76 Metro &amp; Mall
+              </span>
+              <span className="text-stone-600 block">
+                5 mins to Aqua Line Metro &amp; Spectrum Mall
+              </span>
+            </Link>
+            <Link
+              to="/corporate-hotel-in-noida"
+              className="p-4 bg-stone-50 hover:bg-amber-50/70 border border-stone-200 hover:border-amber-600 rounded-xl transition-colors space-y-1"
+            >
+              <span className="font-serif font-bold text-sm text-stone-900 block">
+                Corporate Hotel in Noida
+              </span>
+              <span className="text-stone-600 block">
+                Work desks, fiber Wi-Fi &amp; official GST invoices
+              </span>
+            </Link>
+            <Link
+              to="/hotel-near-india-expo-mart-greater-noida"
+              className="p-4 bg-stone-50 hover:bg-amber-50/70 border border-stone-200 hover:border-amber-600 rounded-xl transition-colors space-y-1"
+            >
+              <span className="font-serif font-bold text-sm text-stone-900 block">
+                Near India Expo Mart
+              </span>
+              <span className="text-stone-600 block">
+                Direct Aqua Line link for trade fair delegates
+              </span>
+            </Link>
+            <Link
+              to="/banquet-hall-in-sector-117-noida"
+              className="p-4 bg-stone-50 hover:bg-amber-50/70 border border-stone-200 hover:border-amber-600 rounded-xl transition-colors space-y-1"
+            >
+              <span className="font-serif font-bold text-sm text-stone-900 block">
+                Banquet Hall Sector 117 Noida
+              </span>
+              <span className="text-stone-600 block">
+                Up to 50 guests + 30 boutique rooms under one roof
+              </span>
+            </Link>
+            <Link
+              to="/rooms"
+              className="p-4 bg-stone-900 hover:bg-amber-800 border border-stone-900 text-white rounded-xl transition-colors space-y-1"
+            >
+              <span className="font-serif font-bold text-sm text-amber-300 block">
+                View All Rooms &amp; Tariffs
+              </span>
+              <span className="text-stone-300 block">
+                Standard, Deluxe, Super Deluxe &amp; Suite Rooms
+              </span>
             </Link>
           </div>
         </div>

@@ -225,38 +225,41 @@ export const Footer: React.FC<FooterProps> = ({
           </div>
         </div>
 
-        {/* Local SEO Proximity & Neighbourhood Directory (Visually Hidden, Present in DOM for SEO) */}
-        <div className="sr-only">
-          <p>
-            Nearby Noida Locations &amp; Landmarks Served by {hotelName} (sunmoonhotels.com):
-          </p>
-          <p>
-            <Link to="/hotel-in-sector-117-noida">Hotel in Sector 117 Noida</Link> &bull;{' '}
-            <Link to="/hotel-near-medanta-hospital-noida">Hotel near Medanta Hospital Noida</Link> &bull;{' '}
-            <Link to="/hotel-near-tivoli-lotus-court-noida">Hotel near Tivoli Lotus Court Banquet</Link> &bull;{' '}
-            <Link to="/hotel-near-sector-76-metro-noida">
-              Hotel near Sector 76 Metro Station &amp; Spectrum Metro Mall Sector 75
-            </Link>{' '}
-            &bull;{' '}
-            <Link to="/insights/visiting-medanta-hospital-noida-family-stay-guide">
-              Medanta Hospital Noida Family &amp; Attendant Stay Guide
-            </Link>{' '}
-            &bull;{' '}
-            <Link to="/insights/wedding-guest-accommodation-tivoli-lotus-court-sector-117-noida">
-              Tivoli Lotus Court Noida Wedding Guest Rooms Guide
-            </Link>{' '}
-            &bull;{' '}
-            <Link to="/insights/noida-metro-sector-76-aqua-blue-line-business-traveler-guide">
-              Sector 76 Aqua Line Metro Business Travel Guide
-            </Link>{' '}
-            &bull; <Link to="/rooms">Hotel Rooms in Noida</Link> &bull;{' '}
-            <Link to="/contact">Book Hotel in Sector 117 Noida</Link> &bull; Hotel near Sector 116,
-            Sector 115, Sector 118, Sector 119, Sector 120, Sector 121, Sector 122, Sector 74,
-            Sector 75, Sector 76, Sector 77, Sector 78, Sector 79, Sector 50 &amp; Sector 51 Noida.
-          </p>
+        {/* Clean Visible Noida Stay & Area Guides */}
+        <div className="py-5 border-b border-stone-900 flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] text-stone-400">
+          <span className="text-amber-400 font-semibold uppercase tracking-wider mr-1">
+            Noida Stay Guides:
+          </span>
+          <Link to="/hotel-in-sector-117-noida" className="hover:text-white transition-colors">
+            Hotel in Sector 117 Noida
+          </Link>
+          <span aria-hidden="true" className="text-stone-700">&middot;</span>
+          <Link to="/hotel-near-medanta-hospital-noida" className="hover:text-white transition-colors">
+            Near Medanta Hospital
+          </Link>
+          <span aria-hidden="true" className="text-stone-700">&middot;</span>
+          <Link to="/hotel-near-tivoli-lotus-court-noida" className="hover:text-white transition-colors">
+            Near Tivoli Lotus Court
+          </Link>
+          <span aria-hidden="true" className="text-stone-700">&middot;</span>
+          <Link to="/hotel-near-sector-76-metro-noida" className="hover:text-white transition-colors">
+            Near Sector 76 Metro
+          </Link>
+          <span aria-hidden="true" className="text-stone-700">&middot;</span>
+          <Link to="/corporate-hotel-in-noida" className="hover:text-white transition-colors">
+            Corporate Hotel Noida
+          </Link>
+          <span aria-hidden="true" className="text-stone-700">&middot;</span>
+          <Link to="/hotel-near-india-expo-mart-greater-noida" className="hover:text-white transition-colors">
+            Near India Expo Mart
+          </Link>
+          <span aria-hidden="true" className="text-stone-700">&middot;</span>
+          <Link to="/banquet-hall-in-sector-117-noida" className="hover:text-white transition-colors">
+            Banquet Hall Sector 117
+          </Link>
         </div>
 
-        <div className="pt-8 flex flex-col md:flex-row items-center justify-between gap-4 text-[11px] text-stone-500 border-t border-stone-900 mt-2">
+        <div className="pt-8 flex flex-col md:flex-row items-center justify-between gap-4 text-[11px] text-stone-500 mt-2">
           <p className="text-center sm:text-left">&copy; {new Date().getFullYear()} {hotelName}. All rights reserved. {city}, {state}.</p>
           <VisitorCounter />
           <p className="text-center sm:text-right">{hotel?.total_rooms || 30}-Room Boutique Hotel &amp; Suites</p>

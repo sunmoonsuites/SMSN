@@ -104,6 +104,12 @@ export const InsightsSection: React.FC<InsightsSectionProps> = ({ hotel }) => {
                       decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        if (!target.src.endsWith('/assets/hero-hotel-mobile.webp')) {
+                          target.src = '/assets/hero-hotel-mobile.webp';
+                        }
+                      }}
                     />
                     <span className="absolute top-3 left-3 px-3 py-1 rounded-full bg-stone-900/85 backdrop-blur-xs text-amber-300 text-[11px] font-bold uppercase tracking-wider">
                       {article.category}
