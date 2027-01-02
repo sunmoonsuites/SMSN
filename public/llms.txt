@@ -1,6 +1,6 @@
 # Sun Moon Suites – Hotel in Sector 117, Noida
 
-> Sun Moon Suites is a 30-room boutique hotel located at GT-20, Sector 117, Noida, Uttar Pradesh 201316, India. Just 2 minutes from Tivoli Lotus Court Banquet and 5 minutes from Medanta Hospital Noida, Sector 76 Metro Station, and Spectrum Metro Mall, offering zero-commission direct room bookings, elevator access across 3 floors, free high-speed Wi-Fi, 100% power backup, 24x7 front desk service, and free on-site parking.
+> Sun Moon Suites is a 30-room boutique hotel located at GT-20, Sector 117, Noida, Uttar Pradesh 201316, India (GPS: 28.5724, 77.3892). Just 2 minutes from Tivoli Lotus Court Banquet and 5 minutes from Medanta Hospital Noida, Sector 76 Metro Station, and Spectrum Metro Mall, offering zero-commission direct room bookings, elevator access across 3 floors, free high-speed Wi-Fi, 100% power backup, 24x7 front desk service, GST invoices, check-in at 14:00 / check-out at 11:00, and free on-site parking.
 
 ## Primary Hotel & Local Noida Landing Pages
 
@@ -10,9 +10,10 @@
 - [Hotel Near Tivoli Lotus Court Noida – Wedding Guest Rooms](https://sunmoonhotels.com/hotel-near-tivoli-lotus-court-noida): 30 air-conditioned rooms across 3 floors for wedding guests and group hotel bookings just 2 minutes from Tivoli Lotus Court.
 - [Hotel Near Sector 76 Metro Station & Spectrum Metro Mall Noida](https://sunmoonhotels.com/hotel-near-sector-76-metro-noida): Transit-friendly business and family hotel near Sector 76 Aqua Line Metro, Sector 51 Blue Line Metro, and Spectrum Metro Mall.
 
-## Rooms, Live Tariffs, Prepaid Online Discount & Reservation Links
+## Rooms, Live Tariffs, Meal Plans (EP/CP/MAP/AP), Prepaid Discount & Reservation Links
 
 - [Hotel Rooms & Suites in Sector 117 Noida](https://sunmoonhotels.com/rooms): Explore Standard Rooms, Deluxe Rooms, Super Deluxe Rooms, and Suite Rooms with real-time eZee/Yanolja live availability and transparent per-night tariffs.
+- **Flexible Meal Plans (Auto-Synced from PMS)**: Book rooms with **Room Only (EP)**, **With Breakfast (CP)**, **Breakfast + Dinner / Half Board (MAP)**, or **Breakfast + Lunch + Dinner / All Meals (AP)** depending on stay dates, with automatic GST slab calculation.
 - **Prepaid Online Instant Discount**: Guests who choose to pay online via Razorpay (UPI, GPay, PhonePe, Cards, NetBanking) on `sunmoonhotels.com` automatically receive an instant prepaid percentage discount off the standard live property rate (displayed with both the original rate and discounted online rate side by side), alongside Pay at Hotel flexibility.
 - [24x7 Guest Amenities & Facilities](https://sunmoonhotels.com/amenities): High-speed fiber Wi-Fi, 100% DG power backup, passenger lift, smart LED TVs, tea/coffee makers, and free parking.
 - [Direct Booking Offers & Tariffs](https://sunmoonhotels.com/offers): Special corporate, medical stay, and family packages with zero OTA commission fees.

@@ -21,8 +21,10 @@
       type="image/webp"
       fetchpriority="high"
     />
-    <link rel="icon" type="image/svg+xml" href="/assets/hotel-banner.svg" />
-    <link rel="apple-touch-icon" href="/assets/og-sun-moon-suites.jpg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/assets/hotel-icon-192.png" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/assets/hotel-icon-48.png" />
+    <link rel="icon" type="image/svg+xml" href="/assets/hotel-icon.svg" />
+    <link rel="apple-touch-icon" sizes="192x192" href="/assets/hotel-icon-192.png" />
     <link rel="alternate" type="text/plain" href="/llms.txt" title="AI Search &amp; LLM Hotel Guide" />
     <link rel="ai-catalog" type="application/json" href="/.well-known/ai-catalog.json" />
     <!-- Official Google Identity Services SDK for 1-Click Google Sign-in -->
@@ -32,6 +34,8 @@
     <meta name="apple-domain-verification" content="fk6SQ1YAFMRj0xyk" />
     <meta name="geo.region" content="IN-UP" />
     <meta name="geo.placename" content="Sector 117, Noida, Uttar Pradesh, India" />
+    <meta name="geo.position" content="28.5724;77.3892" />
+    <meta name="ICBM" content="28.5724, 77.3892" />
 
     <!-- OpenGraph Social & WhatsApp Rich Link Preview Meta Tags -->
     <meta property="og:type" content="website" />
@@ -101,6 +105,30 @@
               "postalCode": "201316",
               "addressCountry": "IN"
             },
+            "geo": {
+              "@type": "GeoCoordinates",
+              "latitude": 28.5724,
+              "longitude": 77.3892
+            },
+            "numberOfRooms": 30,
+            "checkinTime": "14:00",
+            "checkoutTime": "11:00",
+            "currenciesAccepted": "INR",
+            "paymentAccepted": "Cash, Credit Card, Debit Card, UPI, NetBanking, Razorpay",
+            "amenityFeature": [
+              { "@type": "LocationFeatureSpecification", "name": "Free High-Speed Wi-Fi", "value": true },
+              { "@type": "LocationFeatureSpecification", "name": "Free On-Site Parking", "value": true },
+              { "@type": "LocationFeatureSpecification", "name": "Passenger Elevator (Lift)", "value": true },
+              { "@type": "LocationFeatureSpecification", "name": "100% DG Power Backup", "value": true },
+              { "@type": "LocationFeatureSpecification", "name": "Air Conditioning", "value": true },
+              { "@type": "LocationFeatureSpecification", "name": "24-Hour Front Desk", "value": true },
+              { "@type": "LocationFeatureSpecification", "name": "GST Tax Invoice Support", "value": true }
+            ],
+            "sameAs": [
+              "https://www.google.com/maps/search/?api=1&query=Sun+Moon+Suites+GT-20+Sector+117+Noida+Uttar+Pradesh+201316",
+              "https://instagram.com/sunmoonsuites",
+              "https://facebook.com/sunmoonsuites"
+            ],
             "hasMap": "https://www.google.com/maps/search/?api=1&query=Sun+Moon+Suites+GT-20+Sector+117+Noida+Uttar+Pradesh+201316",
             "areaServed": [
               { "@type": "Place", "name": "Sector 117, Noida" },
@@ -170,7 +198,39 @@
                 "name": "Which metro station is closest to Sun Moon Suites Sector 117 Noida?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Sector 76 Metro Station (Aqua Line) and Sector 51 Metro Station (Blue Line) are only 5 minutes from Sun Moon Suites in Sector 117 Noida."
+                  "text": "Sector 76 Metro Station (Aqua Line) and Sector 51 Metro Station (Blue Line) are only 5 to 7 minutes from Sun Moon Suites in Sector 117 Noida."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What room categories and meal plans (EP, CP, MAP, AP) are available at Sun Moon Suites?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Sun Moon Suites offers Standard, Deluxe, Super Deluxe, and Suite rooms with live Room Only (EP), With Breakfast (CP), Breakfast + Dinner (MAP), and All Meals (AP) meal plan options depending on stay dates."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Sun Moon Suites offer an online payment discount or Pay at Hotel option?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes, guests booking directly on sunmoonhotels.com receive an instant Prepaid Online Discount when paying via Razorpay (UPI, Cards, NetBanking), as well as flexible Pay at Hotel options."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What are the check-in and check-out timings at Sun Moon Suites Noida?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Standard check-in starts at 14:00 (2:00 PM) and check-out is until 11:00 AM. Valid government photo ID with address (Aadhaar, Passport, Voter ID, or Driving License) is required for all adult guests."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Sun Moon Suites have free parking, elevator access, power backup, and GST billing?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes, Sun Moon Suites features complimentary CCTV-monitored parking, a passenger elevator serving all 3 guest floors, 100% DG power backup for AC and lighting, high-speed Wi-Fi, and official GST invoices for business travelers."
                 }
               }
             ]
@@ -231,9 +291,9 @@
         />
 
         <h2>Luxury Hotel Rooms and Suites in Sector 117 Noida</h2>
-        <h3>Deluxe Rooms, Executive Suites and Family Stays</h3>
+        <h3>Standard, Deluxe, Super Deluxe and Suite Rooms with Flexible Meal Plans</h3>
         <p>
-          Our three-story property features 30 thoughtfully designed, air-conditioned guest rooms served by a modern elevator. Each room category—including Deluxe Rooms, Super Deluxe Rooms, Executive Suites, and spacious Family Suites—is equipped with premium orthopedic mattresses, fresh linen, smart LED televisions, work desks, electric tea and coffee makers, and spotless attached bathrooms with 24-hour hot and cold running water.
+          Our three-story property features 30 thoughtfully designed, air-conditioned guest rooms served by a modern elevator. Each room category—including Standard Rooms, Deluxe Rooms, Super Deluxe Rooms, and Suite Rooms—is equipped with orthopedic mattresses, fresh linen, smart LED televisions, work desks, electric tea and coffee makers, and spotless attached bathrooms with 24-hour hot and cold running water, with flexible Room Only (EP), Breakfast Included (CP), Half Board (MAP), and All Meals (AP) tariff plans.
         </p>
 
         <h2>Prime Location Near Medanta Hospital and Metro</h2>

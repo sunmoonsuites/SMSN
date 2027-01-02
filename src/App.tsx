@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, useNavigate, useLocation } from 'react-router-dom';
 import { Hotel, StaffUser, BookingIntentButtonSource } from './types';
 import { getInitialHotelFast, getTodayLocalDateStr, getNextDayLocalDateStr } from './lib/utils';
@@ -105,6 +105,13 @@ export function MainApp() {
     children: number;
     selectedCategoryId?: string;
   } | undefined>(undefined);
+  const [heroInitialSearch, setHeroInitialSearch] = useState<{
+    checkIn: string;
+    checkOut: string;
+    adults: number;
+    children: number;
+  } | undefined>(undefined);
+  const hasProcessedDeepLinkRef = useRef(false);
 
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showSupabaseModal, setShowSupabaseModal] = useState(false);
@@ -246,6 +253,33 @@ export function MainApp() {
           const el = document.getElementById(targetSection);
           if (el) el.scrollIntoView({ behavior: 'smooth' });
         }, 250);
+      }
+
+      if (!hasProcessedDeepLinkRef.current && window.location.search) {
+        hasProcessedDeepLinkRef.current = true;
+        const params = new URLSearchParams(window.location.search);
+        const rawCheckIn = (params.get('checkIn') || params.get('checkin') || '').trim();
+        const rawCheckOut = (params.get('checkOut') || params.get('checkout') || '').trim();
+        const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+        if (isoDateRe.test(rawCheckIn)) {
+          const todayStr = getTodayLocalDateStr();
+          const validIn = rawCheckIn >= todayStr ? rawCheckIn : todayStr;
+          const validOut =
+            isoDateRe.test(rawCheckOut) && rawCheckOut > validIn
+              ? rawCheckOut
+              : getNextDayLocalDateStr(validIn);
+          const parsedAdults = Number(params.get('adults') || 2);
+          const parsedChildren = Number(params.get('children') || 0);
+          const deepSearch = {
+            checkIn: validIn,
+            checkOut: validOut,
+            adults: Number.isFinite(parsedAdults) ? Math.min(6, Math.max(1, Math.round(parsedAdults))) : 2,
+            children: Number.isFinite(parsedChildren) ? Math.min(4, Math.max(0, Math.round(parsedChildren))) : 0,
+          };
+          setHeroInitialSearch(deepSearch);
+          setBookingInitialSearch(deepSearch);
+          setShowBookingModal(true);
+        }
       }
     }
   }, [location.hash, location.search, location.pathname, navigate]);
@@ -611,7 +645,11 @@ export function MainApp() {
       />
 
       <main className="flex-1">
-        <HeroSection hotel={hotel} onSearchAvailability={handleSearchAvailability} />
+        <HeroSection
+          hotel={hotel}
+          initialSearch={heroInitialSearch}
+          onSearchAvailability={handleSearchAvailability}
+        />
         <Suspense fallback={null}>
           <FeaturedRooms hotel={hotel} onSelectCategoryForBooking={handleSelectCategoryForBooking} />
           <AmenitiesSection hotel={hotel} />

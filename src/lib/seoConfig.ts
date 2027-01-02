@@ -605,18 +605,27 @@ export function syncDynamicRoomOffersSchema(rooms: DynamicRoomSchemaItem[]): voi
     '@id': `${BASE_SITE_URL}/#hotel`,
     name: 'Sun Moon Suites',
     url: `${BASE_SITE_URL}/`,
+    numberOfRooms: 30,
+    checkinTime: '14:00',
+    checkoutTime: '11:00',
+    geo: {
+      '@type': 'GeoCoordinates',
+      latitude: 28.5724,
+      longitude: 77.3892,
+    },
     priceRange,
     makesOffer: validRooms.map((room) => {
       const effectivePrice = room.discountedPrice > 0 ? room.discountedPrice : room.standardPrice;
       const hasDiscount = room.isPrepaidActive && room.standardPrice > effectivePrice && room.prepaidDiscountPercent > 0;
+      const mealPlansSummary = 'Flexible Room Only (EP), Breakfast Included (CP), Half Board (MAP) & All Meals (AP) plans available based on stay dates.';
       return {
         '@type': 'Offer',
         name: hasDiscount
           ? `${room.name} (${room.prepaidDiscountPercent}% Off Prepaid Online)`
           : `${room.name} Direct Tariff`,
         description: hasDiscount
-          ? `Book ${room.name} online via Razorpay to save ${room.prepaidDiscountPercent}% off the standard live rate of INR ${room.standardPrice}/night.`
-          : room.description || `Direct hotel room booking for ${room.name} at Sun Moon Suites Noida.`,
+          ? `Book ${room.name} online via Razorpay to save ${room.prepaidDiscountPercent}% off the standard live rate of INR ${room.standardPrice}/night. ${mealPlansSummary}`
+          : `${room.description || `Direct hotel room booking for ${room.name} at Sun Moon Suites Noida.`} ${mealPlansSummary}`,
         price: String(effectivePrice),
         priceCurrency: 'INR',
         availability:

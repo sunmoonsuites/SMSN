@@ -1,10 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Hotel } from '../../types';
 import { Calendar, Users, ArrowRight, Shield, Award, MapPin } from 'lucide-react';
 import { getTodayLocalDateStr, getNextDayLocalDateStr } from '../../lib/utils';
 
 interface HeroSectionProps {
   hotel: Hotel | null;
+  initialSearch?: {
+    checkIn: string;
+    checkOut: string;
+    adults: number;
+    children: number;
+  };
   onSearchAvailability: (search: {
     checkIn: string;
     checkOut: string;
@@ -36,15 +42,29 @@ function optimizeHeroImageUrl(url?: string): string {
 
 export const HeroSection: React.FC<HeroSectionProps> = ({
   hotel,
+  initialSearch,
   onSearchAvailability,
 }) => {
-  const initialCheckIn = getTodayLocalDateStr();
-  const initialCheckOut = getNextDayLocalDateStr(initialCheckIn);
+  const initialCheckIn = initialSearch?.checkIn || getTodayLocalDateStr();
+  const initialCheckOut = initialSearch?.checkOut || getNextDayLocalDateStr(initialCheckIn);
 
   const [checkIn, setCheckIn] = useState(initialCheckIn);
   const [checkOut, setCheckOut] = useState(initialCheckOut);
-  const [adults, setAdults] = useState(2);
-  const [children, setChildren] = useState(0);
+  const [adults, setAdults] = useState(initialSearch?.adults || 2);
+  const [children, setChildren] = useState(initialSearch?.children || 0);
+
+  useEffect(() => {
+    if (!initialSearch?.checkIn) return;
+    setCheckIn(initialSearch.checkIn);
+    setCheckOut(initialSearch.checkOut || getNextDayLocalDateStr(initialSearch.checkIn));
+    if (typeof initialSearch.adults === 'number') setAdults(initialSearch.adults);
+    if (typeof initialSearch.children === 'number') setChildren(initialSearch.children);
+  }, [
+    initialSearch?.checkIn,
+    initialSearch?.checkOut,
+    initialSearch?.adults,
+    initialSearch?.children,
+  ]);
 
   const handleCheckInChange = (newCheckIn: string) => {
     setCheckIn(newCheckIn);
