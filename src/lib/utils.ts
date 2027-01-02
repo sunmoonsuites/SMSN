@@ -216,6 +216,32 @@ export function getCleanHotelWhatsApp(rawWhatsApp?: string | null): string {
   return digits.length === 10 ? `91${digits}` : digits;
 }
 
+/**
+ * Formats the complete hotel postal address without duplicating city, state, or pincode
+ * if the stored street address already includes them.
+ */
+export function formatFullHotelAddress(
+  address?: string | null,
+  city?: string | null,
+  state?: string | null,
+  pincode?: string | null
+): string {
+  const base = (address || 'GT-20, Sector 117').trim();
+  const c = (city || 'Noida').trim();
+  const s = (state || 'Uttar Pradesh').trim();
+  const p = (pincode || '201316').trim();
+  const lower = base.toLowerCase();
+
+  const parts = [base];
+  if (c && !lower.includes(c.toLowerCase())) parts.push(c);
+  if (s && !lower.includes(s.toLowerCase())) parts.push(s);
+  const joined = parts.join(', ');
+  if (p && !joined.toLowerCase().includes(p.toLowerCase())) {
+    return `${joined} — ${p}`;
+  }
+  return joined;
+}
+
 export function getInitialHotelFast(): any {
   let localConfig: Record<string, any> = {};
   try {

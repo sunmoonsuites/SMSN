@@ -2,7 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Hotel } from '../../types';
 import { Phone, Mail, MapPin, Lock } from 'lucide-react';
-import { getCleanHotelPhone } from '../../lib/utils';
+import { getCleanHotelPhone, formatFullHotelAddress } from '../../lib/utils';
 import { VisitorCounter } from './VisitorCounter';
 import { ShareWebsiteActions } from './ShareWebsiteActions';
 
@@ -20,10 +20,14 @@ export const Footer: React.FC<FooterProps> = ({
   const hotelName = hotel?.name || 'Sun Moon Suites';
   const phone = getCleanHotelPhone(hotel?.phone);
   const email = hotel?.email || 'sunmoonsuites@gmail.com';
-  const address = hotel?.address || 'GT-20, Sector 117';
   const city = hotel?.city || 'Noida';
   const state = hotel?.state || 'Uttar Pradesh';
-  const pincode = hotel?.pincode || '201316';
+  const fullAddress = formatFullHotelAddress(
+    hotel?.address,
+    hotel?.city,
+    hotel?.state,
+    hotel?.pincode
+  );
 
   return (
     <footer className="bg-stone-950 text-stone-300 pt-16 pb-24 sm:pb-12 border-t border-stone-800">
@@ -218,7 +222,7 @@ export const Footer: React.FC<FooterProps> = ({
               </a>
               <div className="flex items-start gap-2 text-stone-400">
                 <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{address}, {city}, {state} {pincode}</span>
+                <span>{fullAddress}</span>
               </div>
               <ShareWebsiteActions variant="footer" />
             </div>

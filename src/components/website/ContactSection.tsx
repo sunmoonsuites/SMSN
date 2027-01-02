@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Hotel } from '../../types';
 import { Phone, Mail, MessageCircle, MapPin, CheckCircle2, ArrowRight } from 'lucide-react';
-import { getCleanHotelPhone, getCleanHotelWhatsApp } from '../../lib/utils';
+import { getCleanHotelPhone, getCleanHotelWhatsApp, formatFullHotelAddress } from '../../lib/utils';
 
 interface ContactSectionProps {
   hotel: Hotel | null;
@@ -144,7 +144,7 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ hotel }) => {
                   <div>
                     <span className="block text-xs text-stone-500 font-medium">Address</span>
                     <span className="font-medium text-xs">
-                      {hotel?.address ? `${hotel.address}, ${hotel.city}, ${hotel.state} ${hotel.pincode}` : 'GT-20, Sector 117, Noida, Uttar Pradesh 201316'}
+                      {formatFullHotelAddress(hotel?.address, hotel?.city, hotel?.state, hotel?.pincode)}
                     </span>
                   </div>
                 </div>

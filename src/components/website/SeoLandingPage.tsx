@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Hotel } from '../../types';
 import { SeoPageConfig, BASE_SITE_URL, DEDICATED_LANDING_PAGES } from '../../lib/seoConfig';
-import { getCleanHotelPhone, getCleanHotelWhatsApp } from '../../lib/utils';
+import { getCleanHotelPhone, getCleanHotelWhatsApp, formatFullHotelAddress } from '../../lib/utils';
 import {
   MapPin,
   CheckCircle2,
@@ -39,10 +39,12 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
   const hotelName = hotel?.name || 'Sun Moon Suites';
   const phone = getCleanHotelPhone(hotel?.phone);
   const whatsappNumber = getCleanHotelWhatsApp(hotel?.whatsapp);
-  const address = hotel?.address || 'GT-20, Sector 117';
-  const city = hotel?.city || 'Noida';
-  const state = hotel?.state || 'Uttar Pradesh';
-  const pincode = hotel?.pincode || '201316';
+  const fullAddress = formatFullHotelAddress(
+    hotel?.address,
+    hotel?.city,
+    hotel?.state,
+    hotel?.pincode
+  );
 
   const mapsUrl =
     hotel?.google_maps_url ||
@@ -229,7 +231,7 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
                   Location &amp; Nearby Noida Landmarks
                 </h2>
                 <p className="text-xs sm:text-sm text-stone-600 mt-1">
-                  Starting from <strong>{hotelName}</strong> at {address}, {city}, {state} — {pincode}
+                  Starting from <strong>{hotelName}</strong> at {fullAddress}
                 </p>
               </div>
               <a

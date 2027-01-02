@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Hotel, LandmarkItem } from '../../types';
 import { DEFAULT_LANDMARKS_LIST } from '../../services/hotelService';
+import { formatFullHotelAddress } from '../../lib/utils';
 import { MapPin, Navigation, Train, Building, Plane, Car, ShoppingBag } from 'lucide-react';
 import { ShareWebsiteActions } from './ShareWebsiteActions';
 
@@ -31,37 +32,21 @@ const getLandmarkIcon = (type?: string) => {
 
 export const LocationSection: React.FC<LocationSectionProps> = ({ hotel }) => {
   const [shouldLoadMap, setShouldLoadMap] = useState(false);
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    const el = mapContainerRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setShouldLoadMap(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '250px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  const address = hotel?.address || 'GT-20, Sector 117';
   const city = hotel?.city || 'Noida';
-  const state = hotel?.state || 'Uttar Pradesh';
-  const pincode = hotel?.pincode || '201316';
+  const fullAddress = formatFullHotelAddress(
+    hotel?.address,
+    hotel?.city,
+    hotel?.state,
+    hotel?.pincode
+  );
   const plusCode = hotel?.plus_code || 'H9FW+8F';
   const hotelName = hotel?.name || 'Sun Moon Suites';
 
   const mapsUrl =
     hotel?.google_maps_url ||
     `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-      `${hotelName} ${address} ${city} ${state} ${pincode}`
+      `${hotelName} ${fullAddress}`
     )}`;
 
   const connectivity: LandmarkItem[] =
@@ -69,9 +54,9 @@ export const LocationSection: React.FC<LocationSectionProps> = ({ hotel }) => {
       ? hotel.landmarks_list
       : DEFAULT_LANDMARKS_LIST;
 
-  const embedUrl = `https://maps.google.com/maps?q=${encodeURIComponent(
-    `${hotelName} ${address} ${city} ${state} ${pincode}`
-  )}&t=&z=16&ie=UTF8&iwloc=&output=embed`;
+  const embedUrl = `https://www.google.com/maps?q=${encodeURIComponent(
+    `${hotelName}, ${fullAddress}`
+  )}&t=&z=16&ie=UTF8&output=embed`;
 
   return (
     <section id="location" className="py-20 bg-white border-b border-stone-200">
@@ -84,7 +69,7 @@ export const LocationSection: React.FC<LocationSectionProps> = ({ hotel }) => {
             How to Reach Us
           </h2>
           <p className="text-sm text-stone-600 leading-relaxed">
-            Situated in {address}, {city}, offering peaceful surroundings while staying minutes from key transit routes, healthcare, and commercial centers.
+            Situated at {fullAddress}, offering peaceful surroundings while staying minutes from key transit routes, healthcare, and commercial centers.
           </p>
         </div>
 
@@ -99,7 +84,7 @@ export const LocationSection: React.FC<LocationSectionProps> = ({ hotel }) => {
                 <div>
                   <h3 className="font-serif font-bold text-stone-900 text-lg">Hotel Address</h3>
                   <p className="text-sm text-stone-600 leading-relaxed mt-1">
-                    {address}, {city}, {state} — {pincode}, India<br />
+                    {fullAddress}, India<br />
                     {plusCode && <span className="text-stone-600 font-mono text-xs">Plus Code: {plusCode}</span>}
                   </p>
                 </div>
@@ -146,10 +131,9 @@ export const LocationSection: React.FC<LocationSectionProps> = ({ hotel }) => {
             </div>
           </div>
 
-          {/* Deferred Map Frame (Eliminates 600KB third-party JS blocking during initial mobile load) */}
+          {/* User-Triggered Interactive Map Card (Zero third-party crawler block or redirect warnings) */}
           <div
-            ref={mapContainerRef}
-            className="lg:col-span-7 rounded-2xl overflow-hidden border border-stone-200 shadow-sm h-96 sm:h-[450px] relative bg-stone-100 flex items-center justify-center"
+            className="lg:col-span-7 rounded-2xl overflow-hidden border border-stone-200 shadow-sm h-96 sm:h-[450px] relative bg-stone-900 flex items-center justify-center"
           >
             {shouldLoadMap ? (
               <iframe
@@ -163,19 +147,51 @@ export const LocationSection: React.FC<LocationSectionProps> = ({ hotel }) => {
                 src={embedUrl}
               />
             ) : (
-              <div className="text-center p-6 space-y-3">
-                <MapPin className="w-8 h-8 text-amber-800 mx-auto" aria-hidden="true" />
-                <p className="font-serif font-bold text-stone-900 text-base">
-                  {hotelName} — {address}, {city}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setShouldLoadMap(true)}
-                  className="px-4 py-2 bg-amber-800 text-white text-xs font-semibold rounded-lg"
-                >
-                  Load Interactive Map
-                </button>
-              </div>
+              <>
+                <img
+                  src="/assets/hero-hotel-mobile.webp"
+                  alt={`${hotelName} exterior in Sector 117 Noida`}
+                  width={1080}
+                  height={720}
+                  loading="lazy"
+                  className="absolute inset-0 w-full h-full object-cover opacity-35"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-stone-950/90 via-stone-950/70 to-stone-900/60" />
+                <div className="relative z-10 text-center p-6 sm:p-8 max-w-md space-y-4">
+                  <div className="w-12 h-12 rounded-full bg-amber-500/20 border border-amber-400/40 flex items-center justify-center mx-auto">
+                    <MapPin className="w-6 h-6 text-amber-300" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <p className="font-serif font-bold text-white text-xl">
+                      {hotelName}
+                    </p>
+                    <p className="text-xs sm:text-sm text-stone-200 leading-relaxed">
+                      {fullAddress}
+                    </p>
+                    <p className="text-[11px] font-mono text-amber-300">
+                      Plus Code: {plusCode} &middot; 28.5724, 77.3892
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShouldLoadMap(true)}
+                      className="px-5 py-2.5 bg-amber-700 hover:bg-amber-800 text-white text-xs uppercase tracking-wider font-semibold rounded-lg shadow-sm transition-colors cursor-pointer"
+                    >
+                      Load Interactive Map
+                    </button>
+                    <a
+                      href={mapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-5 py-2.5 bg-white/10 hover:bg-white/20 border border-white/25 text-white text-xs uppercase tracking-wider font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5"
+                    >
+                      <Navigation className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+                      <span>Open Google Maps</span>
+                    </a>
+                  </div>
+                </div>
+              </>
             )}
           </div>
         </div>
